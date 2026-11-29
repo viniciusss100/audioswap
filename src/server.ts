@@ -1,0 +1,401 @@
+import cors from 'cors';
+import express, { type Express, type Request, type Response } from 'express';
+import type { AppConfig } from './config.js';
+import {
+  decodeAddonConfig,
+  decodeStreamPairToken,
+  isValidHttpUrl,
+  normalizeAudioMode,
+  normalizeOffsetMs,
+  normalizeOutputFormat,
+  sanitizeHeaders,
+} from './encoding.js';
+import { getActiveFfmpegCount, killAllActiveFfmpeg } from './ffmpeg.js';
+import { handleHlsPlaylist, handleHlsSegment } from './hls.js';
+import type { Logger } from './logger.js';
+import { checkUpstreamRangeSupport, probeMediaUrl } from './probe.js';
+import { RemuxSessionManager } from './rangeSession.js';
+import { PairStore } from './store.js';
+import { buildManifest, buildStreamsForPairs, renderConfigureHtml } from './stremio.js';
+import type { StreamPairConfig } from './types.js';
+import { autoPairStreams, fetchUpstreamStreams, normalizeManifestBaseUrl } from './upstreamAddon.js';
+
+function resolvePairFromRequest(req: Request, config: AppConfig): StreamPairConfig | null {
+  const token = typeof req.query.token === 'string' ? req.query.token : undefined;
+  if (token) {
+    return decodeStreamPairToken(token, {
+      audioMode: config.defaultAudioMode,
+      format: config.defaultFormat,
+    });
+  }
+
+  const videoUrl = typeof req.query.videoUrl === 'string' ? req.query.videoUrl : '';
+  const audioUrl = typeof req.query.audioUrl === 'string' ? req.query.audioUrl : '';
+  if (!isValidHttpUrl(videoUrl) || !isValidHttpUrl(audioUrl)) {
+    return null;
+  }
+
+  return {
+    videoUrl,
+    audioUrl,
+    audioMode: normalizeAudioMode(req.query.audioMode, config.defaultAudioMode),
+    format: normalizeOutputFormat(req.query.format, config.defaultFormat),
+    audioOffsetMs: normalizeOffsetMs(req.query.audioOffsetMs),
+    title: typeof req.query.title === 'string' ? req.query.title.slice(0, 120) : undefined,
+  };
+}
+
+function getRequestBaseUrl(req: Request, config: AppConfig): string {
+  const isCustomPublicUrl =
+    config.publicUrl &&
+    !config.publicUrl.startsWith('http://localhost') &&
+    !config.publicUrl.startsWith('http://127.0.0.1');
+
+  if (isCustomPublicUrl) {
+    return config.publicUrl;
+  }
+
+  const host = req.get('host');
+  if (host) {
+    const proto = req.get('x-forwarded-proto') || req.protocol || 'http';
+    return `${proto}://${host}`;
+  }
+  return config.publicUrl;
+}
+
+function localAddonHint(rawError: string, code = ''): string {
+  const message = `${rawError} ${code}`.toLowerCase();
+  if (message.includes('enotfound') || message.includes('getaddrinfo')) {
+    return 'O servidor não conseguiu resolver esse host. Para add-ons locais use http://host.docker.internal:PORTA/manifest.json (serviço no host) ou http://nome-do-container:PORTA/manifest.json (mesma rede Docker).';
+  }
+  if (message.includes('econnrefused') || message.includes('econnreset') || message.includes('fetch failed') || message.includes('ehostunreach')) {
+    return 'Conexão recusada. Se o add-on é outro container, use o nome do serviço Docker (ex.: http://aiostreams:3054/manifest.json). Se roda direto no host, use o IP da LAN do servidor (ex.: http://IP-DO-HOST:PORTA/manifest.json). 127.0.0.1/localhost aponta para o próprio container, não para o host.';
+  }
+  if (message.includes('certificate') || message.includes('tls') || message.includes('self-signed')) {
+    return 'O certificado HTTPS não é aceito pelo Node. Para add-ons locais, use http:// (a comunicação fica na rede interna).';
+  }
+  if (message.includes('abort') || message.includes('timeout')) {
+    return 'O add-on demorou demais para responder. Verifique se ele está no ar e acessível a partir deste servidor.';
+  }
+  return 'Use a URL completa do manifest, incluindo o token quando existir (ex.: /stremio/<uuid>/<senha>/manifest.json).';
+}
+
+export interface AppInstance {
+  app: Express;
+  sessionManager: RemuxSessionManager;
+  pairStore: PairStore;
+  shutdown: () => void;
+}
+
+export function createApp(config: AppConfig, logger: Logger): AppInstance {
+  const app = express();
+  app.set('trust proxy', 1);
+
+  const sessionManager = new RemuxSessionManager(config, logger);
+  const pairStore = new PairStore(config.storePath, logger);
+
+  app.use(cors());
+  app.use(express.json({ limit: '1mb' }));
+
+  app.get('/health', (_req: Request, res: Response) => {
+    res.json({
+      status: 'ok',
+      activeFfmpegProcesses: getActiveFfmpegCount(),
+      activeRemuxSessions: sessionManager.getActiveSessionCount(),
+    });
+  });
+
+  app.get('/', (_req: Request, res: Response) => {
+    res.redirect('/configure');
+  });
+
+  // Stremio Manifest (root and configured)
+  app.get(['/manifest.json', '/:config/manifest.json'], (_req: Request, res: Response) => {
+    res.json(buildManifest());
+  });
+
+  // Configuration Web UI
+  app.get(['/configure', '/:config/configure'], (req: Request, res: Response) => {
+    const token = typeof req.params.config === 'string' ? req.params.config : undefined;
+    res.type('html').send(renderConfigureHtml(config, token));
+  });
+
+  // API: Test an upstream add-on manifest from the server's network point of view
+  app.get('/api/test-addon', async (req: Request, res: Response) => {
+    const manifestUrl = typeof req.query.manifestUrl === 'string' ? req.query.manifestUrl.trim() : '';
+    if (!isValidHttpUrl(manifestUrl)) {
+      res.status(400).json({
+        ok: false,
+        error: 'URL inválida. Use http:// ou https://.',
+        hint: 'Ex.: http://host.docker.internal:7003/manifest.json',
+      });
+      return;
+    }
+
+    const baseUrl = normalizeManifestBaseUrl(manifestUrl);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), config.upstreamTimeoutMs);
+    try {
+      const upstream = await fetch(`${baseUrl}/manifest.json`, {
+        headers: { 'User-Agent': config.userAgent, Accept: 'application/json' },
+        signal: controller.signal,
+      });
+      const text = await upstream.text();
+      if (!upstream.ok) {
+        res.status(502).json({
+          ok: false,
+          baseUrl,
+          error: `O add-on respondeu HTTP ${upstream.status}.`,
+          hint:
+            upstream.status === 404
+              ? 'A URL do manifesto não existe. Verifique o caminho e o token do add-on.'
+              : localAddonHint(text.slice(0, 200)),
+        });
+        return;
+      }
+
+      let manifest: Record<string, unknown>;
+      try {
+        manifest = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        res.status(502).json({
+          ok: false,
+          baseUrl,
+          error: 'A resposta não é um manifesto Stremio (JSON).',
+          hint: 'Provavelmente é a página raiz do site. Use a URL que termina em /manifest.json, com o token do add-on.',
+        });
+        return;
+      }
+
+      const resources = Array.isArray(manifest.resources) ? (manifest.resources as unknown[]) : [];
+      const hasStream = resources.some(
+        (r) => r === 'stream' || (r && typeof r === 'object' && (r as { name?: string }).name === 'stream')
+      );
+      res.json({
+        ok: true,
+        baseUrl,
+        id: typeof manifest.id === 'string' ? manifest.id : undefined,
+        name: typeof manifest.name === 'string' ? manifest.name : undefined,
+        version: typeof manifest.version === 'string' ? manifest.version : undefined,
+        types: Array.isArray(manifest.types) ? manifest.types : [],
+        hasStream,
+        ...(hasStream
+          ? {}
+          : {
+              hint:
+                'O manifesto respondeu, mas não declara o recurso "stream". Em add-ons agregadores (AIOStreams) use a URL /stremio/<uuid>/<senha>/manifest.json, não a raiz do site.',
+            }),
+      });
+    } catch (err) {
+      const cause = (err as { cause?: { code?: string } }).cause;
+      const message = (err as Error).message || 'erro desconhecido';
+      res.status(502).json({
+        ok: false,
+        baseUrl,
+        error: `Não foi possível alcançar o add-on: ${message}`,
+        hint: localAddonHint(message, cause?.code || ''),
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  // API: Search streams from an upstream Stremio add-on (e.g. AIOStreams)
+  app.get('/api/upstream-streams', async (req: Request, res: Response) => {
+    const manifestUrl = typeof req.query.manifestUrl === 'string' ? req.query.manifestUrl : '';
+    const type = typeof req.query.type === 'string' ? req.query.type : 'movie';
+    const id = typeof req.query.id === 'string' ? req.query.id.trim() : '';
+
+    if (!isValidHttpUrl(manifestUrl) || !id) {
+      res.status(400).json({ error: 'Informe manifestUrl válido e id (ex: tt0133093).' });
+      return;
+    }
+
+    const streams = await fetchUpstreamStreams(manifestUrl, type, id, config, logger);
+    res.json({ streams });
+  });
+
+  // API: List / Save / Delete processed pairs in local store
+  app.get('/api/pairs', async (_req: Request, res: Response) => {
+    const pairs = await pairStore.listAll();
+    res.json({ pairs });
+  });
+
+  app.post('/api/pairs', async (req: Request, res: Response) => {
+    const body = req.body as Partial<StreamPairConfig> & { id?: string };
+    if (
+      !body ||
+      typeof body.videoUrl !== 'string' ||
+      typeof body.audioUrl !== 'string' ||
+      !isValidHttpUrl(body.videoUrl) ||
+      !isValidHttpUrl(body.audioUrl)
+    ) {
+      res.status(400).json({ error: 'videoUrl e audioUrl válidos são obrigatórios.' });
+      return;
+    }
+
+    const saved = await pairStore.save(typeof body.id === 'string' && body.id.trim() ? body.id : '*', {
+      videoUrl: body.videoUrl,
+      audioUrl: body.audioUrl,
+      audioMode: normalizeAudioMode(body.audioMode, config.defaultAudioMode),
+      format: normalizeOutputFormat(body.format, config.defaultFormat),
+      audioOffsetMs: normalizeOffsetMs(body.audioOffsetMs),
+      title: typeof body.title === 'string' ? body.title.slice(0, 120) : undefined,
+      videoFilename: typeof body.videoFilename === 'string' ? body.videoFilename.slice(0, 160) : undefined,
+      videoSize: typeof body.videoSize === 'string' ? body.videoSize.slice(0, 32) : undefined,
+      audioFilename: typeof body.audioFilename === 'string' ? body.audioFilename.slice(0, 160) : undefined,
+      audioSize: typeof body.audioSize === 'string' ? body.audioSize.slice(0, 32) : undefined,
+      videoHeaders: sanitizeHeaders(body.videoHeaders),
+      audioHeaders: sanitizeHeaders(body.audioHeaders),
+    });
+
+    res.status(201).json({ pair: saved });
+  });
+
+  app.delete('/api/pairs/:index', async (req: Request, res: Response) => {
+    const idx = Number.parseInt(String(req.params.index || ''), 10);
+    const removed = await pairStore.removeAt(idx);
+    if (!removed) {
+      res.status(404).json({ error: 'Par não encontrado.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  // Stremio Stream Resource
+  app.get(['/stream/:type/:id.json', '/:config/stream/:type/:id.json'], async (req: Request, res: Response) => {
+    const baseUrl = getRequestBaseUrl(req, config);
+    const type = String(req.params.type || 'movie');
+    const id = String(req.params.id || '');
+    const pairs: StreamPairConfig[] = [];
+
+    // 1. Saved / pre-processed pairs matching this content ID (or global '*')
+    const savedForId = await pairStore.getForId(id);
+    pairs.push(...savedForId);
+
+    // 2. Decode user add-on config if present
+    const decodedConfig =
+      typeof req.params.config === 'string'
+        ? decodeAddonConfig(req.params.config, {
+            audioMode: config.defaultAudioMode,
+            format: config.defaultFormat,
+          })
+        : null;
+
+    if (decodedConfig?.pairs && decodedConfig.pairs.length > 0) {
+      pairs.push(...decodedConfig.pairs);
+    }
+
+    // 3. Query upstream Stremio add-on(s) dynamically when Stremio/Nuvio searches
+    const upstreamUrl = decodedConfig?.upstreamManifestUrl || config.upstreamManifestUrl;
+    if (upstreamUrl) {
+      const [primaryStreams, secondaryAudioStreams] = await Promise.all([
+        fetchUpstreamStreams(upstreamUrl, type, id, config, logger),
+        decodedConfig?.audioAddonManifestUrl
+          ? fetchUpstreamStreams(decodedConfig.audioAddonManifestUrl, type, id, config, logger)
+          : Promise.resolve(null),
+      ]);
+
+      const autoPaired = autoPairStreams(primaryStreams, secondaryAudioStreams, {
+        audioMode: decodedConfig?.defaultAudioMode || config.defaultAudioMode,
+        format: decodedConfig?.defaultFormat || config.defaultFormat,
+        audioOffsetMs: decodedConfig?.defaultAudioOffsetMs || 0,
+        audioKeywords: decodedConfig?.audioKeywords,
+        contentId: id,
+      });
+      pairs.push(...autoPaired);
+    }
+
+    // 4. Optional direct query param pair
+    const queryPair = resolvePairFromRequest(req, config);
+    if (queryPair) {
+      pairs.push(queryPair);
+    }
+
+    const streams = buildStreamsForPairs(pairs, baseUrl);
+    res.json({ streams });
+  });
+
+  // Diagnostic probe endpoint (checks Range support & stream codecs without full download)
+  app.get('/probe', async (req: Request, res: Response) => {
+    const pair = resolvePairFromRequest(req, config);
+    if (!pair) {
+      res.status(400).json({ error: 'Provide valid ?token=... or ?videoUrl=...&audioUrl=...' });
+      return;
+    }
+
+    try {
+      const [videoRange, audioRange, videoProbe, audioProbe] = await Promise.all([
+        checkUpstreamRangeSupport(pair.videoUrl, config, pair.videoHeaders),
+        checkUpstreamRangeSupport(pair.audioUrl, config, pair.audioHeaders),
+        probeMediaUrl(pair.videoUrl, config, logger, pair.videoHeaders),
+        probeMediaUrl(pair.audioUrl, config, logger, pair.audioHeaders),
+      ]);
+      res.json({
+        video: { ...videoRange, ...videoProbe },
+        audio: { ...audioRange, ...audioProbe },
+      });
+    } catch (err) {
+      res.status(502).json({ error: 'Upstream probe failed', detail: (err as Error).message });
+    }
+  });
+
+  // Progressive / HTTP-Range-buffered Remux Endpoint
+  const handleRemux = async (req: Request, res: Response) => {
+    const pair = resolvePairFromRequest(req, config);
+    if (!pair) {
+      res.status(400).json({ error: 'Invalid or missing token / videoUrl / audioUrl' });
+      return;
+    }
+
+    const rawStart = typeof req.query.start === 'string' ? req.query.start : req.query.t;
+    const startSeconds = typeof rawStart === 'string' ? Math.max(0, Number.parseFloat(rawStart) || 0) : 0;
+
+    try {
+      await sessionManager.handleRemuxRequest(req, res, pair, startSeconds);
+    } catch (err) {
+      logger.error('Remux error', { error: (err as Error).message });
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Internal remux error', detail: (err as Error).message });
+      }
+    }
+  };
+
+  app.head('/remux', handleRemux);
+  app.get('/remux', handleRemux);
+
+  // HLS On-Demand Endpoints (native segment-based seek via HTTP Range)
+  app.get('/hls/:token/playlist.m3u8', async (req: Request, res: Response) => {
+    const token = String(req.params.token || '');
+    const pair = decodeStreamPairToken(token, {
+      audioMode: config.defaultAudioMode,
+      format: config.defaultFormat,
+    });
+    if (!pair) {
+      res.status(400).json({ error: 'Invalid HLS stream token' });
+      return;
+    }
+    await handleHlsPlaylist(req, res, token, pair, getRequestBaseUrl(req, config), config, logger);
+  });
+
+  app.get('/hls/:token/seg/:index.ts', (req: Request, res: Response) => {
+    const token = String(req.params.token || '');
+    const pair = decodeStreamPairToken(token, {
+      audioMode: config.defaultAudioMode,
+      format: config.defaultFormat,
+    });
+    const index = Number.parseInt(String(req.params.index || ''), 10);
+    if (!pair || !Number.isFinite(index) || index < 0) {
+      res.status(400).json({ error: 'Invalid HLS segment request' });
+      return;
+    }
+    handleHlsSegment(req, res, index, pair, config, logger);
+  });
+
+  const shutdown = () => {
+    sessionManager.destroyAll('server shutdown');
+    killAllActiveFfmpeg('server shutdown');
+  };
+
+  return { app, sessionManager, pairStore, shutdown };
+}

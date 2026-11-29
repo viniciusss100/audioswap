@@ -1,0 +1,44 @@
+{
+  "name": "audioswap",
+  "version": "1.3.0",
+  "description": "Stremio/Nuvio add-on that swaps or injects an audio track from a second source on demand using HTTP Range and FFmpeg.",
+  "main": "dist/src/index.js",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/src/index.js",
+    "dev": "tsx watch src/index.ts",
+    "test": "npm run build && node --test dist/tests/*.test.js"
+  },
+  "keywords": [
+    "stremio",
+    "nuvio",
+    "addon",
+    "ffmpeg",
+    "remux",
+    "audio-swap",
+    "streaming"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.21.2"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/viniciusss100/audioswap.git"
+  },
+  "homepage": "https://github.com/viniciusss100/audioswap#readme",
+  "bugs": {
+    "url": "https://github.com/viniciusss100/audioswap/issues"
+  }
+}

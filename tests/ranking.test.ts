@@ -1,0 +1,162 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+  autoPairStreams,
+  matchesRequestedEpisode,
+  parseEpisodeId,
+  scoreUpstreamStream,
+  type UpstreamStremioStream,
+} from '../src/upstreamAddon.js';
+
+const GIB = 1024 ** 3;
+
+function stream(
+  slug: string,
+  filename: string,
+  sizeGb: number,
+  description = ''
+): UpstreamStremioStream {
+  return {
+    name: slug,
+    description: `${description}\n${filename}`.trim(),
+    url: `https://example.test/${slug}.mkv`,
+    behaviorHints: {
+      filename,
+      videoSize: Math.round(sizeGb * GIB),
+      videoHash: `hash-${slug}`,
+    },
+  };
+}
+
+const KEYWORDS = ['dub', 'dublado', 'pt-br', 'dual'];
+
+describe('stream ranking', () => {
+  it('ranks a 4K remux above a 1080p web-dl for the video role', () => {
+    const remux = scoreUpstreamStream(
+      stream('v-remux', 'Movie.1999.2160p.BluRay.REMUX.DV.HDR.HEVC.mkv', 60),
+      KEYWORDS
+    );
+    const web = scoreUpstreamStream(
+      stream('v-web', 'Movie.1999.1080p.WEB-DL.H.264.mkv', 8),
+      KEYWORDS
+    );
+    assert.ok(remux.videoScore > web.videoScore);
+  });
+
+  it('prefers a small 1080p dub over a huge 4K remux for the audio role', () => {
+    const smallDub = scoreUpstreamStream(
+      stream('a-1080', 'Movie.1999.1080p.WEB-DL.DUAL.PT-BR.mkv', 3, '🗣 Dublado'),
+      KEYWORDS
+    );
+    const bigDub = scoreUpstreamStream(
+      stream('a-2160', 'Movie.1999.2160p.REMUX.DUAL.PT-BR.mkv', 55, '🗣 Dublado'),
+      KEYWORDS
+    );
+    assert.ok(smallDub.audioScore > bigDub.audioScore);
+  });
+
+  it('never pairs a stream with itself', () => {
+    const only = stream('only', 'Movie.1999.2160p.REMUX.mkv', 20, 'Dublado');
+    const pairs = autoPairStreams([only], null, {
+      audioMode: 'replace',
+      format: 'fmp4',
+      audioOffsetMs: 0,
+      audioKeywords: KEYWORDS,
+    });
+    assert.equal(pairs.length, 0);
+  });
+
+  it('picks the small dub as the audio source of the best video', () => {
+    const video = stream('video', 'Movie.1999.2160p.BluRay.REMUX.HEVC.mkv', 60);
+    const smallDub = stream('dub-1080', 'Movie.1999.1080p.WEB-DL.DUAL.PT-BR.mkv', 3, 'Dublado');
+    const bigDub = stream('dub-2160', 'Movie.1999.2160p.REMUX.DUAL.PT-BR.mkv', 55, 'Dublado');
+    const other = stream('other', 'Movie.1999.720p.WEBRip.DUBLADO.mkv', 2, 'Dublado');
+
+    const pairs = autoPairStreams([video, smallDub, bigDub, other], null, {
+      audioMode: 'replace',
+      format: 'fmp4',
+      audioOffsetMs: 0,
+      audioKeywords: KEYWORDS,
+    });
+
+    assert.ok(pairs.length >= 1);
+    assert.equal(pairs[0].videoUrl, video.url);
+    assert.ok(pairs[0].audioUrl === smallDub.url || pairs[0].audioUrl === other.url);
+    assert.ok(!pairs.some((pair) => pair.videoUrl === pair.audioUrl));
+  });
+
+  it('keeps the pair list short (default 3) even with many candidates', () => {
+    const streams: UpstreamStremioStream[] = [];
+    for (let i = 0; i < 5; i += 1) {
+      streams.push(stream(`video-${i}`, `Movie.${2000 + i}.2160p.REMUX.mkv`, 40 + i));
+      streams.push(stream(`dub-${i}`, `Movie.${2000 + i}.1080p.DUBLADO.PT-BR.mkv`, 2 + i, 'Dublado'));
+    }
+    const pairs = autoPairStreams(streams, null, {
+      audioMode: 'replace',
+      format: 'fmp4',
+      audioOffsetMs: 0,
+      audioKeywords: KEYWORDS,
+    });
+    assert.equal(pairs.length, 3);
+  });
+
+  it('uses a secondary audio add-on and keeps separate streams', () => {
+    const videos = [
+      stream('v1', 'Movie.1999.2160p.REMUX.mkv', 60),
+      stream('v2', 'Movie.1999.1080p.WEB-DL.mkv', 8),
+    ];
+    const audios = [
+      stream('a1', 'Movie.1999.1080p.DUBLADO.PT-BR.mkv', 2, 'Dublado'),
+      stream('a2', 'Movie.1999.720p.DUBLADO.PT-BR.mkv', 1, 'Dublado'),
+    ];
+    const pairs = autoPairStreams(videos, audios, {
+      audioMode: 'add',
+      format: 'fmp4',
+      audioOffsetMs: 250,
+      audioKeywords: KEYWORDS,
+      maxPairs: 2,
+    });
+    assert.equal(pairs.length, 2);
+    assert.equal(pairs[0].videoUrl, videos[0].url);
+    assert.ok(audios.some((audio) => audio.url === pairs[0].audioUrl));
+    assert.equal(pairs[0].audioOffsetMs, 250);
+  });
+});
+
+describe('episode filtering', () => {
+  it('parses season/episode from Stremio series ids', () => {
+    assert.deepEqual(parseEpisodeId('tt0903747:1:1'), { season: 1, episode: 1 });
+    assert.deepEqual(parseEpisodeId('tt0903747:3:12'), { season: 3, episode: 12 });
+    assert.equal(parseEpisodeId('tt0903747'), null);
+  });
+
+  it('rejects streams from other episodes but keeps untagged ones', () => {
+    const other = stream('other', 'Show.S01E05.1080p.DUBLADO.mkv', 2, 'Dublado');
+    const same = stream('same', 'Show.S01E01.1080p.DUBLADO.mkv', 2, 'Dublado');
+    const untagged = stream('untagged', 'Show.Pilot.1080p.DUBLADO.mkv', 2, 'Dublado');
+    const codec = stream('codec', 'Movie.1999.1080p.x264.DUAL.mkv', 2, 'Dublado');
+
+    assert.equal(matchesRequestedEpisode(other, 'tt0903747:1:1'), false);
+    assert.equal(matchesRequestedEpisode(same, 'tt0903747:1:1'), true);
+    assert.equal(matchesRequestedEpisode(untagged, 'tt0903747:1:1'), true);
+    assert.equal(matchesRequestedEpisode(codec, 'tt0133093'), true);
+  });
+
+  it('does not pair the video of one episode with the dub of another', () => {
+    const video = stream('video-s01e01', 'Show.S01E01.2160p.REMUX.mkv', 40);
+    const wrongDub = stream('dub-s01e05', 'Show.S01E05.1080p.DUBLADO.mkv', 2, 'Dublado');
+    const rightDub = stream('dub-s01e01', 'Show.S01E01.1080p.DUBLADO.mkv', 3, 'Dublado');
+
+    const pairs = autoPairStreams([video, wrongDub, rightDub], null, {
+      audioMode: 'replace',
+      format: 'fmp4',
+      audioOffsetMs: 0,
+      audioKeywords: KEYWORDS,
+      contentId: 'tt0903747:1:1',
+    });
+
+    assert.ok(pairs.length >= 1);
+    assert.ok(pairs.every((pair) => pair.audioUrl !== wrongDub.url));
+    assert.ok(pairs.some((pair) => pair.audioUrl === rightDub.url));
+  });
+});

@@ -1,0 +1,435 @@
+import type { AppConfig, AudioMode, OutputFormat } from './config.js';
+import { isValidHttpUrl } from './encoding.js';
+import {
+  filenameFromLine,
+  filenameFromUrl,
+  formatBytes,
+  parseSizeBytes,
+  parseSizeLabel,
+  shortenFilename,
+} from './format.js';
+import type { Logger } from './logger.js';
+import type { StreamPairConfig } from './types.js';
+
+export { formatBytes } from './format.js';
+
+export interface UpstreamStremioStream {
+  name?: string;
+  title?: string;
+  description?: string;
+  url?: string;
+  behaviorHints?: {
+    filename?: string;
+    videoSize?: number;
+    videoHash?: string;
+    proxyHeaders?: {
+      request?: Record<string, string>;
+    };
+    [key: string]: unknown;
+  };
+}
+
+export const DEFAULT_AUDIO_KEYWORDS = [
+  'dub',
+  'dublado',
+  'pt-br',
+  'ptbr',
+  'portugues',
+  'português',
+  'dual',
+  'audio',
+  'áudio',
+];
+
+export function normalizeManifestBaseUrl(manifestUrl: string): string {
+  return manifestUrl
+    .trim()
+    .replace(/\/manifest\.json\/?$/i, '')
+    .replace(/\/+$/, '');
+}
+
+export async function fetchUpstreamStreams(
+  manifestUrl: string,
+  type: string,
+  id: string,
+  config: AppConfig,
+  logger: Logger
+): Promise<UpstreamStremioStream[]> {
+  const baseUrl = normalizeManifestBaseUrl(manifestUrl);
+  // Keep ':' unescaped so series ids such as tt0903747:1:1 match the Stremio
+  // protocol literally; some self-hosted/local add-ons are strict about it.
+  const safeType = encodeURIComponent(type).replace(/%3A/gi, ':');
+  const safeId = encodeURIComponent(id).replace(/%3A/gi, ':');
+  const endpoint = `${baseUrl}/stream/${safeType}/${safeId}.json`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), config.upstreamTimeoutMs);
+
+  try {
+    logger.debug('Fetching upstream Stremio streams', { endpoint });
+    const res = await fetch(endpoint, {
+      headers: {
+        'User-Agent': config.userAgent,
+        Accept: 'application/json',
+      },
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      logger.warn('Upstream Stremio add-on returned non-OK', {
+        endpoint,
+        status: res.status,
+      });
+      return [];
+    }
+
+    const body = (await res.json()) as { streams?: unknown };
+    if (!body || !Array.isArray(body.streams)) {
+      return [];
+    }
+
+    return body.streams.filter((s): s is UpstreamStremioStream => {
+      if (!s || typeof s !== 'object') return false;
+      const url = (s as UpstreamStremioStream).url;
+      return typeof url === 'string' && isValidHttpUrl(url);
+    });
+  } catch (err) {
+    logger.warn('Failed to fetch upstream Stremio streams', {
+      endpoint,
+      error: (err as Error).message,
+    });
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function extractStreamMetadata(s: UpstreamStremioStream): { filename: string; size?: string } {
+  const lines = [s.title, s.description]
+    .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+    .join('\n')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  // 1. Filename: behaviorHints.filename -> a media-looking line in title/description
+  //    (AIOStreams puts the filename on the last line) -> URL file/basename.
+  let filename = s.behaviorHints?.filename?.trim() || '';
+  if (!filename) {
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const candidate = filenameFromLine(lines[i]);
+      if (candidate) {
+        filename = candidate;
+        break;
+      }
+    }
+  }
+  if (!filename) filename = filenameFromLine(lines[0] || '') || '';
+
+  // Some add-ons truncate behaviorHints.filename (e.g. "Movie.2160p.UltraH-").
+  // The resolver URL often carries the full name in ?file=, so prefer it when
+  // it clearly extends what the add-on returned.
+  const urlFilename = s.url ? filenameFromUrl(s.url) : '';
+  if (urlFilename) {
+    const normalizedCurrent = filename.replace(/[-_.\s]+$/, '').toLowerCase();
+    const normalizedUrl = urlFilename.toLowerCase();
+    const looksTruncated =
+      !filename ||
+      !/\.(mkv|mp4|m4v|avi|mov|ts|m2ts|webm|flv|wmv|mpg|mpeg)$/i.test(filename) ||
+      (urlFilename.length > filename.length &&
+        normalizedCurrent.length > 8 &&
+        normalizedUrl.startsWith(normalizedCurrent));
+    if (looksTruncated) filename = urlFilename;
+  }
+
+  if (!filename) filename = 'arquivo-desconhecido';
+  filename = shortenFilename(filename, 110);
+
+  // 2. Size: behaviorHints.videoSize -> first "24.5 GB"-style label in the text.
+  let size: string | undefined;
+  if (typeof s.behaviorHints?.videoSize === 'number' && s.behaviorHints.videoSize > 0) {
+    size = formatBytes(s.behaviorHints.videoSize);
+  } else if (lines.length > 0) {
+    size = parseSizeLabel(lines.join(' '));
+  }
+
+  return { filename, size };
+}
+
+const AUDIO_TAG_RE =
+  /\b(dub|dublado|dubbed|dual|duplo|pt[- ]?br|ptbr|portugues|português|nacional|latam|latino|espanol|espanhol)\b/i;
+
+function streamText(stream: UpstreamStremioStream): string {
+  return [stream.name, stream.title, stream.description, stream.behaviorHints?.filename]
+    .filter((value): value is string => typeof value === 'string' && value.length > 0)
+    .join(' ')
+    .toLowerCase();
+}
+
+function resolutionScore(text: string): number {
+  if (/\b(4320p|8k)\b/.test(text)) return 6;
+  if (/\b(2160p|4k|uhd)\b/.test(text)) return 5;
+  if (/\b1440p\b/.test(text)) return 4;
+  if (/\b1080p\b/.test(text)) return 3;
+  if (/\b720p\b/.test(text)) return 2;
+  if (/\b(576p|480p|360p)\b/.test(text)) return 1;
+  return 0;
+}
+
+function sourceScore(text: string): number {
+  if (/\bremux\b/.test(text)) return 4;
+  if (/\b(bluray|blu-ray|bdremux)\b/.test(text)) return 3;
+  if (/\b(web-dl|webdl)\b/.test(text)) return 2;
+  if (/\b(webrip|web-rip|web)\b/.test(text)) return 1;
+  return 0;
+}
+
+function hdrScore(text: string): number {
+  if (/\b(dolby vision|dovi|\bdv\b|hdr10\+)\b/.test(text)) return 3;
+  if (/\bhdr10\b/.test(text)) return 2;
+  if (/\bhdr\b/.test(text)) return 1;
+  return 0;
+}
+
+export interface StreamScore {
+  filename: string;
+  size?: string;
+  sizeBytes: number;
+  sizeGb: number;
+  resolutionRank: number;
+  sourceRank: number;
+  hasAudioTag: boolean;
+  keywordHits: number;
+  /** Higher is better for the video role. */
+  videoScore: number;
+  /** Higher is better for the audio role: dub tag + small/1080p file. */
+  audioScore: number;
+}
+
+/**
+ * Scores an upstream stream for the two roles. Video prefers resolution,
+ * source quality and larger files; audio prefers an explicit dub/dual tag,
+ * 1080p/720p sources and *smaller* files (only the audio track is used).
+ */
+export function scoreUpstreamStream(
+  stream: UpstreamStremioStream,
+  keywords: string[] = DEFAULT_AUDIO_KEYWORDS
+): StreamScore {
+  const text = streamText(stream);
+  const meta = extractStreamMetadata(stream);
+
+  let sizeBytes =
+    typeof stream.behaviorHints?.videoSize === 'number' && stream.behaviorHints.videoSize > 0
+      ? stream.behaviorHints.videoSize
+      : 0;
+  if (sizeBytes === 0) sizeBytes = parseSizeBytes(text) || 0;
+  const sizeGb = sizeBytes > 0 ? sizeBytes / 1024 ** 3 : 0;
+
+  const resolutionRank = resolutionScore(text);
+  const sourceRank = sourceScore(text);
+  const hdrRank = hdrScore(text);
+  const hasAudioTag = AUDIO_TAG_RE.test(text);
+  const keywordHits = keywords.filter((keyword) => text.includes(keyword.toLowerCase())).length;
+
+  const sizeBonus = sizeGb > 0 ? Math.min(12, Math.log10(Math.max(sizeGb, 0.1)) * 3) : 0;
+  const videoScore = resolutionRank * 100 + sourceRank * 15 + hdrRank * 8 + sizeBonus;
+
+  // Only the audio track matters, so a small 1080p release beats a 60 GB remux.
+  const audioResolutionBonus =
+    resolutionRank === 3 ? 12 : resolutionRank === 4 ? 10 : resolutionRank === 2 ? 6 : resolutionRank === 5 ? 4 : 0;
+  const audioScore =
+    (hasAudioTag ? 120 : 0) +
+    Math.min(4, keywordHits) * 15 +
+    audioResolutionBonus +
+    sourceRank * 0.5 -
+    Math.min(sizeGb, 60) * 1.0;
+
+  return {
+    filename: meta.filename,
+    size: meta.size,
+    sizeBytes,
+    sizeGb,
+    resolutionRank,
+    sourceRank,
+    hasAudioTag,
+    keywordHits,
+    videoScore,
+    audioScore,
+  };
+}
+
+interface RankedStream {
+  stream: UpstreamStremioStream;
+  score: StreamScore;
+}
+
+function rankStreams(
+  streams: UpstreamStremioStream[],
+  keywords: string[],
+  role: 'video' | 'audio'
+): RankedStream[] {
+  const seenUrls = new Set<string>();
+  const ranked: RankedStream[] = [];
+
+  for (const stream of streams) {
+    if (typeof stream.url !== 'string' || !isValidHttpUrl(stream.url)) continue;
+    if (seenUrls.has(stream.url)) continue;
+    seenUrls.add(stream.url);
+    ranked.push({ stream, score: scoreUpstreamStream(stream, keywords) });
+  }
+
+  ranked.sort((a, b) =>
+    role === 'video' ? b.score.videoScore - a.score.videoScore : b.score.audioScore - a.score.audioScore
+  );
+  return ranked;
+}
+
+export interface AutoPairOptions {
+  audioMode: AudioMode;
+  format: OutputFormat;
+  audioOffsetMs: number;
+  audioKeywords?: string[];
+  maxPairs?: number;
+  /** Stremio content id, e.g. tt0903747:1:1, used to discard other episodes. */
+  contentId?: string;
+}
+
+export function parseEpisodeId(id: string | undefined): { season: number; episode: number } | null {
+  if (!id) return null;
+  const match = /^.+:(\d+):(\d+)$/.exec(id.trim());
+  if (!match) return null;
+  const season = Number.parseInt(match[1], 10);
+  const episode = Number.parseInt(match[2], 10);
+  if (!Number.isFinite(season) || !Number.isFinite(episode)) return null;
+  return { season, episode };
+}
+
+function extractEpisodeTags(text: string): Array<{ season: number; episode: number }> {
+  const tags: Array<{ season: number; episode: number }> = [];
+  // S01E02 / S1E2 / S01.E02 / S01-E02
+  for (const match of text.matchAll(/\bs(\d{1,2})[\s._-]?e(\d{1,3})\b/gi)) {
+    tags.push({ season: Number.parseInt(match[1], 10), episode: Number.parseInt(match[2], 10) });
+  }
+  // 1x02 (but not 1x264 codec tags: the episode part must end the token)
+  for (const match of text.matchAll(/\b(\d{1,2})x(\d{1,2})(?!\d)/gi)) {
+    tags.push({ season: Number.parseInt(match[1], 10), episode: Number.parseInt(match[2], 10) });
+  }
+  return tags;
+}
+
+/**
+ * Keeps streams that either carry no episode tag (movies, anime absolute
+ * numbering) or carry the requested season/episode. Prevents pairing S01E01
+ * video with an S01E05 dub returned by the same add-on.
+ */
+export function matchesRequestedEpisode(stream: UpstreamStremioStream, contentId: string | undefined): boolean {
+  const target = parseEpisodeId(contentId);
+  if (!target) return true;
+  const tags = extractEpisodeTags(streamText(stream));
+  if (tags.length === 0) return true;
+  return tags.some((tag) => tag.season === target.season && tag.episode === target.episode);
+}
+
+/**
+ * Automatically pairs video and audio streams fetched from one or two Stremio add-ons.
+ * - Video candidates are ranked by resolution/source quality.
+ * - Audio candidates are ranked by dub tag and then by *smaller* size, because only
+ *   the audio track is used (a 2 GB 1080p dub is better than a 60 GB 4K remux).
+ * - Combination order is scored, with a cap of 2 pairs per source to keep variety.
+ * - Default maxPairs is 3, so the list stays short (3 pairs x fMP4/HLS).
+ */
+export function autoPairStreams(
+  primaryStreams: UpstreamStremioStream[],
+  secondaryAudioStreams: UpstreamStremioStream[] | null,
+  options: AutoPairOptions
+): StreamPairConfig[] {
+  const maxPairs = Math.max(1, options.maxPairs ?? 3);
+  const keywords =
+    options.audioKeywords && options.audioKeywords.length > 0
+      ? options.audioKeywords
+      : DEFAULT_AUDIO_KEYWORDS;
+
+  const filterByEpisode = (streams: UpstreamStremioStream[]): UpstreamStremioStream[] => {
+    if (!parseEpisodeId(options.contentId)) return streams;
+    const filtered = streams.filter((stream) => matchesRequestedEpisode(stream, options.contentId));
+    return filtered.length > 0 ? filtered : streams;
+  };
+
+  const primary = filterByEpisode(primaryStreams);
+  const secondary = secondaryAudioStreams ? filterByEpisode(secondaryAudioStreams) : null;
+
+  const rankedPrimary = rankStreams(primary, keywords, 'video');
+  const videoCandidates = rankedPrimary.slice(0, 3);
+
+  let audioCandidates: RankedStream[];
+  if (secondary && secondary.length > 0) {
+    // A dedicated audio add-on is trusted: keep its own ranking, but size-aware.
+    audioCandidates = rankStreams(secondary, keywords, 'audio').slice(0, 3);
+  } else {
+    const rankedAudio = rankStreams(primary, keywords, 'audio');
+    const tagged = rankedAudio.filter((item) => item.score.hasAudioTag || item.score.keywordHits > 0);
+    audioCandidates = (tagged.length > 0 ? tagged : rankedAudio).slice(0, 4);
+  }
+
+  const combos: Array<{ video: RankedStream; audio: RankedStream; combined: number }> = [];
+  for (const video of videoCandidates) {
+    for (const audio of audioCandidates) {
+      const videoUrl = video.stream.url!;
+      const audioUrl = audio.stream.url!;
+      if (videoUrl === audioUrl) continue;
+
+      const videoHash = video.stream.behaviorHints?.videoHash;
+      if (videoHash && videoHash === audio.stream.behaviorHints?.videoHash) continue;
+      if (video.score.filename === audio.score.filename && video.score.size === audio.score.size) continue;
+
+      combos.push({
+        video,
+        audio,
+        combined: video.score.videoScore + audio.score.audioScore * 0.9,
+      });
+    }
+  }
+  combos.sort((a, b) => b.combined - a.combined);
+
+  const toPair = (combo: { video: RankedStream; audio: RankedStream }): StreamPairConfig => ({
+    videoUrl: combo.video.stream.url!,
+    audioUrl: combo.audio.stream.url!,
+    audioMode: options.audioMode,
+    format: options.format,
+    audioOffsetMs: options.audioOffsetMs,
+    videoFilename: combo.video.score.filename,
+    videoSize: combo.video.score.size,
+    audioFilename: combo.audio.score.filename,
+    audioSize: combo.audio.score.size,
+    videoHeaders: combo.video.stream.behaviorHints?.proxyHeaders?.request,
+    audioHeaders: combo.audio.stream.behaviorHints?.proxyHeaders?.request,
+  });
+
+  const pairs: StreamPairConfig[] = [];
+  const perVideo = new Map<string, number>();
+  const perAudio = new Map<string, number>();
+  const used = new Set<string>();
+
+  // First pass: keep variety (at most 2 pairs sharing the same video or audio source).
+  for (const combo of combos) {
+    if (pairs.length >= maxPairs) break;
+    const videoUrl = combo.video.stream.url!;
+    const audioUrl = combo.audio.stream.url!;
+    if ((perVideo.get(videoUrl) || 0) >= 2 || (perAudio.get(audioUrl) || 0) >= 2) continue;
+    perVideo.set(videoUrl, (perVideo.get(videoUrl) || 0) + 1);
+    perAudio.set(audioUrl, (perAudio.get(audioUrl) || 0) + 1);
+    used.add(`${videoUrl}|${audioUrl}`);
+    pairs.push(toPair(combo));
+  }
+
+  // Second pass: fill up to maxPairs if the caps left the list short.
+  for (const combo of combos) {
+    if (pairs.length >= maxPairs) break;
+    const key = `${combo.video.stream.url}|${combo.audio.stream.url}`;
+    if (used.has(key)) continue;
+    used.add(key);
+    pairs.push(toPair(combo));
+  }
+
+  return pairs;
+}

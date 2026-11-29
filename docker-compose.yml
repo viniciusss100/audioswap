@@ -1,0 +1,34 @@
+name: audioswap
+
+services:
+  audioswap:
+    image: ghcr.io/${GHCR_OWNER:-viniciusss100}/audioswap:${IMAGE_TAG:-latest}
+    build: .
+    container_name: audioswap
+    restart: unless-stopped
+    ports:
+      - "${PORT:-7004}:7004"
+    extra_hosts:
+      # Allows http://host.docker.internal:PORTA/... to reach add-ons running on the host.
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - PORT=7004
+      - HOST=0.0.0.0
+      - PUBLIC_URL=${PUBLIC_URL:-http://localhost:7004}
+      - LOG_LEVEL=${LOG_LEVEL:-info}
+      - UPSTREAM_TIMEOUT_MS=${UPSTREAM_TIMEOUT_MS:-15000}
+      - SESSION_IDLE_MS=${SESSION_IDLE_MS:-30000}
+      - BUFFER_MAX_BYTES=${BUFFER_MAX_BYTES:-16777216}
+      - HLS_SEGMENT_DURATION=${HLS_SEGMENT_DURATION:-6}
+      - DEFAULT_FORMAT=${DEFAULT_FORMAT:-fmp4}
+      - DEFAULT_AUDIO_MODE=${DEFAULT_AUDIO_MODE:-replace}
+    networks:
+      proxy:
+        aliases:
+          - audioswap
+
+networks:
+  proxy:
+    external: true

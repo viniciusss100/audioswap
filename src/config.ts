@@ -1,0 +1,74 @@
+export type AudioMode = 'replace' | 'add' | 'add-keep-original';
+export type OutputFormat = 'fmp4' | 'mkv' | 'ts';
+export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
+
+export interface AppConfig {
+  port: number;
+  host: string;
+  publicUrl: string;
+  logLevel: LogLevel;
+  ffmpegPath: string;
+  ffprobePath: string;
+  upstreamTimeoutMs: number;
+  sessionIdleMs: number;
+  bufferMaxBytes: number;
+  hlsSegmentDuration: number;
+  defaultFormat: OutputFormat;
+  defaultAudioMode: AudioMode;
+  userAgent: string;
+  storePath: string;
+  upstreamManifestUrl?: string;
+}
+
+function parsePositiveInt(value: string | undefined, fallback: number): number {
+  if (!value) return fallback;
+  const parsed = Number.parseInt(value, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function parseLogLevel(value: string | undefined): LogLevel {
+  if (value === 'debug' || value === 'info' || value === 'warn' || value === 'error') {
+    return value;
+  }
+  return 'info';
+}
+
+function parseOutputFormat(value: string | undefined): OutputFormat {
+  if (value === 'fmp4' || value === 'mkv' || value === 'ts') {
+    return value;
+  }
+  return 'fmp4';
+}
+
+function parseAudioMode(value: string | undefined): AudioMode {
+  if (value === 'replace' || value === 'add' || value === 'add-keep-original') {
+    return value;
+  }
+  return 'replace';
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
+  const port = parsePositiveInt(env.PORT, 7000);
+  const host = env.HOST || '0.0.0.0';
+  const publicUrl = (env.PUBLIC_URL || `http://localhost:${port}`).replace(/\/+$/, '');
+
+  return {
+    port,
+    host,
+    publicUrl,
+    logLevel: parseLogLevel(env.LOG_LEVEL),
+    ffmpegPath: env.FFMPEG_PATH || 'ffmpeg',
+    ffprobePath: env.FFPROBE_PATH || 'ffprobe',
+    upstreamTimeoutMs: parsePositiveInt(env.UPSTREAM_TIMEOUT_MS, 15000),
+    sessionIdleMs: parsePositiveInt(env.SESSION_IDLE_MS, 30000),
+    bufferMaxBytes: parsePositiveInt(env.BUFFER_MAX_BYTES, 16 * 1024 * 1024),
+    hlsSegmentDuration: parsePositiveInt(env.HLS_SEGMENT_DURATION, 6),
+    defaultFormat: parseOutputFormat(env.DEFAULT_FORMAT),
+    defaultAudioMode: parseAudioMode(env.DEFAULT_AUDIO_MODE),
+    userAgent:
+      env.USER_AGENT ||
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+    storePath: env.STORE_PATH || './data/pairs.json',
+    upstreamManifestUrl: env.UPSTREAM_MANIFEST_URL || undefined,
+  };
+}

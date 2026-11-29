@@ -1,0 +1,174 @@
+# audioswap — Stremio / Nuvio Audio Swap & Remux
+
+[![ghcr](https://img.shields.io/badge/ghcr.io-viniciusss100%2Faudioswap-blue?logo=github)](https://github.com/viniciusss100/audioswap/pkgs/container/audioswap)
+
+Add-on compatível com o protocolo **Stremio** e clientes como **Nuvio (ExoPlayer)** que permite substituir ou injetar uma faixa de áudio de uma URL externa em um stream de vídeo de outra URL — **sob demanda**, via **HTTP Range requests** e **FFmpeg**, sem baixar os arquivos completos para o disco.
+
+## Como funciona (Streaming Sob Demanda sem Download Completo)
+
+1. **Entrada (Fontes Externas -> FFmpeg):**
+   - O `ffprobe` lê apenas os cabeçalhos iniciais das URLs via HTTP Range para descobrir duração e codecs.
+   - O `ffmpeg` abre `videoUrl` e `audioUrl` com `-seekable 1`, `-reconnect 1`, `-reconnect_streamed 1` e `-rw_timeout`, usando **HTTP Range requests** na origem para ler apenas os trechos necessários (e saltar diretamente com `-ss` antes de `-i` quando há *seek*).
+   - Headers de `behaviorHints.proxyHeaders.request` do add-on de origem (ex.: `Authorization`, `Referer`) são repassados tanto ao `ffprobe` quanto ao `ffmpeg`.
+   - O vídeo é copiado sem reencodificação (`-c:v copy`) e apenas o áudio é convertido para AAC (`-c:a aac`) quando necessário para garantir compatibilidade universal com ExoPlayer/Stremio/Nuvio.
+
+2. **Saída (Add-on -> Player):**
+   - **Modo Progressivo com Buffer Deslizante (`/remux`):** Suporta `HEAD`, `Accept-Ranges: bytes`, `200 OK` contínuo e `206 Partial Content` com janela deslizante em RAM (`BUFFER_MAX_BYTES`, padrão 16 MB) para atender requisições *chunked* sequenciais sem reiniciar o `ffmpeg`. Ao desconectar o cliente, o processo `ffmpeg` é encerrado (`SIGTERM` -> `SIGKILL`).
+   - **Modo HLS Sob Demanda (`/hls/:token/playlist.m3u8`):** Gera uma playlist VOD virtual e remuxa cada segmento `.ts` de 6s sob demanda usando `-ss` + `-t` em ambas as URLs de origem. Permite *seek* instantâneo para qualquer minuto do filme no ExoPlayer/Nuvio/Stremio sem baixar o arquivo inteiro.
+
+## Formatação dos streams no Stremio/Nuvio
+
+Cada par gera duas entradas, com nome curto e detalhes em até 3 linhas:
+
+```text
+🔄 fMP4 · 65.7 GB + 850 MB          <- nome: opção + tamanho de cada fonte
+🎬 65.7 GB · The.Matrix.1999...-FGT.mkv
+🔊 850 MB · Matrix.Dublado.PT-BR.mkv
+⚙️ Áudio trocado · fMP4             <- modo/contêiner (+ sync quando configurado)
+```
+
+- **Tamanho** vem de `behaviorHints.videoSize`; se não existir, é lido de `📦 24.5 GB` no título/descrição (ignorando `Mbps`).
+- **Filename** vem de `behaviorHints.filename`, depois da última linha da descrição que parece um arquivo de mídia, e por fim do parâmetro `file`/basename da URL.
+- Nomes muito longos são encurtados no meio, preservando o início e a extensão/grupo de release.
+- A interface `/configure` mostra a mesma formatação na busca e nos pares salvos.
+
+## Ranqueamento automático dos pares
+
+Quando o add-on busca os streams no add-on de origem, ele monta os pares por pontuação:
+
+- **Vídeo:** resolução (2160p > 1080p > 720p), fonte (REMUX > BluRay > WEB-DL > WEBRip), HDR e tamanho maior.
+- **Áudio:** exige uma marca de dublagem/dual/idioma (ou uma das palavras-chave configuradas) e prefere **1080p/720p com arquivo menor**, porque só a faixa de áudio é usada. Um dub de 2–4 GB vence um remux 4K de 60 GB.
+- **Combinação:** os pares são ordenados pela soma das notas, com no máximo **2 pares por fonte** para variar. O padrão é **3 pares** (6 entradas no Stremio/Nuvio: 3× fMP4 + 3× HLS).
+- Se houver um add-on secundário só de áudio, ele é usado como fonte de áudio e o ranking de vídeo vem do add-on principal.
+- Streams sem marca de dublagem só são usados como áudio se nenhum candidato tiver a marca (ou se as palavras-chave não encontrarem nada).
+
+## Add-ons locais (LAN / Docker)
+
+O add-on consulta o manifesto de origem **pelo servidor**, não pela TV. Isso significa que a TV não precisa alcançar o add-on de origem — basta o servidor alcançar. Exemplos de URLs:
+
+| Onde está o add-on de origem | URL a usar no `/configure` |
+| --- | --- |
+| Outro container na rede `proxy` | `http://aiostreams:3054/stremio/<uuid>/<senha>/manifest.json` |
+| Processo no próprio host | `http://IP-DO-HOST:PORTA/manifest.json` (ex.: `http://IP-DO-HOST:PORTA/manifest.json`) |
+| Outro PC da LAN | `http://IP-DO-PC:PORTA/manifest.json` |
+| Público (HTTPS) | `https://aios.exemplo.com/stremio/<uuid>/<senha>/manifest.json` |
+
+O `docker-compose.yml` inclui `extra_hosts: host.docker.internal:host-gateway`, mas neste servidor o `docker0` está inativo e as portas publicadas no host **não** são alcançáveis a partir da rede `proxy` (o Docker exclui o tráfego da própria bridge no DNAT). Por isso, para add-ons locais em container, prefira o nome do serviço:
+
+- AIOStreams: `http://aiostreams:3054/stremio/<uuid>/<senha>/manifest.json`
+
+Para um add-on que roda como processo nativo no host, use o IP da LAN do servidor. `127.0.0.1`/`localhost` sempre aponta para dentro do container.
+
+Para testar se o servidor alcança o add-on, use o botão **Testar conexão** no `/configure` ou:
+
+```bash
+curl "http://localhost:7004/api/test-addon?manifestUrl=http://aiostreams:3054/manifest.json"
+```
+
+**Vantagens do link local:** menor latência para buscar a lista de streams, não depende de DNS/Cloudflare/porta pública, e o token do add-on não sai da rede. **Limitações:** os links de mídia retornados pelo add-on continuam sendo os do debrid/CDN (HTTPS remoto) — o tráfego pesado não fica local; e o container não enxerga `127.0.0.1`/`localhost` do host (use o nome do container ou o IP da LAN).
+
+## Opções de saída: fMP4 (progressivo) x HLS x MKV x MPEG-TS
+
+| Opção | Como o player recebe | Seek | Compatibilidade | Custo no servidor |
+| --- | --- | --- | --- | --- |
+| **fMP4** (`/remux`) | MP4 fragmentado progressivo (`video/mp4`), um `ffmpeg` por sessão | Range no meio do MP4 gerado; reinicia o `ffmpeg` com `-ss` quando precisa | Excelente em ExoPlayer, Nuvio e Web | 1 processo + até `BUFFER_MAX_BYTES` em RAM por sessão |
+| **HLS** (`/hls`) | Playlist VOD + segmentos `.ts` de 6s | Nativo: o player pede só o segmento do minuto desejado | Excelente em ExoPlayer/Nuvio/Stremio; funciona em players que não aceitam Range contínuo | 1 `ffmpeg` curto por segmento pedido; sem buffer grande em RAM |
+| **MKV** (`/remux?format=mkv`) | Arquivo Matroska progressivo | Depende do player; `notWebReady` força player nativo | Ótimo em player nativo (Nuvio/VLC), ruim no Web | Igual ao fMP4 |
+| **MPEG-TS** (`/remux?format=ts`) | TS progressivo | Depende do player | Muito ampla, porém sem compressão de contêiner | Igual ao fMP4 |
+
+Resumo prático: **fMP4** é o padrão para começar (rápido, um processo só); **HLS** é melhor quando o *seek* precisa ser imediato em qualquer ponto e para players instáveis com Range; **MKV/TS** são alternativas de compatibilidade quando o player nativo reclama do fMP4.
+
+## Requisitos
+
+- **Node.js** `>= 20` (ou Docker)
+- **FFmpeg** e **FFprobe** no `PATH`
+
+## Instalação e Execução Local
+
+```bash
+npm install
+cp .env.example .env
+npm run build
+npm start
+```
+
+Para desenvolvimento com reload automático:
+```bash
+npm run dev
+```
+
+## Deploy com Docker
+
+O addon é um stack standalone com projeto e container `audioswap` (fora do compose raiz, mas na rede `proxy`):
+
+```bash
+cd /home/ubuntu/stremio-audio-swap
+docker compose up -d --build
+```
+
+A URL pública fica em `PUBLIC_URL` no `.env`. Neste deploy: `https://seu-dominio.com`.
+
+O container responde na rede `proxy` pelo nome/alias `audioswap` (porta `7004`).
+
+### Imagem pública (GHCR)
+
+A imagem é publicada automaticamente pelo GitHub Actions:
+
+```bash
+docker pull ghcr.io/viniciusss100/audioswap:latest
+```
+
+Exemplo sem Compose (troque `PUBLIC_URL` pelo seu domínio):
+
+```bash
+docker run -d \
+  --name audioswap \
+  --restart unless-stopped \
+  -p 7004:7004 \
+  -e PUBLIC_URL=https://seu-dominio.com \
+  -v "$PWD/data:/app/data" \
+  ghcr.io/viniciusss100/audioswap:latest
+```
+
+No `docker-compose.yml`, a imagem publicada é `ghcr.io/${GHCR_OWNER:-viniciusss100}/audioswap:${IMAGE_TAG:-latest}`; `docker compose up -d --build` constrói e marca localmente com esse nome.
+
+## Variáveis de Ambiente
+
+| Variável | Padrão | Descrição |
+| --- | --- | --- |
+| `PORT` | `7000` | Porta HTTP do servidor |
+| `HOST` | `0.0.0.0` | Endereço de bind |
+| `PUBLIC_URL` | `http://localhost:7000` | URL pública usada no manifesto e playlists HLS (aqui: `https://seu-dominio.com`) |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
+| `FFMPEG_PATH` | `ffmpeg` | Caminho do binário `ffmpeg` |
+| `FFPROBE_PATH` | `ffprobe` | Caminho do binário `ffprobe` |
+| `UPSTREAM_TIMEOUT_MS` | `15000` | Timeout de rede para URLs de origem (ms) |
+| `SESSION_IDLE_MS` | `30000` | Tempo de inatividade antes de encerrar sessão Range |
+| `BUFFER_MAX_BYTES` | `16777216` | Tamanho máximo da janela em RAM por sessão (16 MB) |
+| `HLS_SEGMENT_DURATION` | `6` | Duração de cada segmento HLS em segundos |
+| `DEFAULT_FORMAT` | `fmp4` | Contêiner padrão: `fmp4`, `mkv` ou `ts` |
+| `DEFAULT_AUDIO_MODE` | `replace` | `replace`, `add` ou `add-keep-original` |
+
+## Como Configurar e Testar
+
+1. **Interface Web (`/configure`):**
+   Acesse `http://localhost:7000/configure`, cole `videoUrl` e `audioUrl`, escolha o modo de áudio (`replace` ou `add`), formato (`fmp4`, `mkv`, `ts`) e opcionalmente um offset de sincronização (`audioOffsetMs`).
+   - Clique em **Instalar no Stremio** ou copie a URL do `/manifest.json` gerado para colar no **Stremio** ou **Nuvio**.
+
+2. **Uso Direto via Query Params:**
+   - Stream Stremio: `GET /stream/movie/tt0000000.json?videoUrl=...&audioUrl=...&audioMode=replace&format=fmp4`
+   - Remux direto: `GET /remux?videoUrl=...&audioUrl=...&audioMode=replace&format=fmp4`
+   - Diagnóstico das fontes (sem download completo): `GET /probe?videoUrl=...&audioUrl=...`
+   - Teste de conectividade com o add-on de origem: `GET /api/test-addon?manifestUrl=...`
+
+3. **Teste rápido com `ffplay` / `curl`:**
+```bash
+curl -I "http://localhost:7000/remux?videoUrl=https://...&audioUrl=https://..."
+ffplay "http://localhost:7000/remux?videoUrl=https://...&audioUrl=https://..."
+```
+
+## Testes Automatizados
+
+```bash
+npm test
+```
