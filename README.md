@@ -22,11 +22,13 @@ Add-on compatível com o protocolo **Stremio** e clientes como **Nuvio (ExoPlaye
 Cada par gera duas entradas, com nome curto e detalhes em até 3 linhas:
 
 ```text
-🔄 fMP4 · 65.7 GB + 850 MB          <- nome: opção + tamanho de cada fonte
+🔄 HLS (seek rápido) · 65.7 GB + 850 MB   <- nome: opção + tamanho de cada fonte
 🎬 65.7 GB · The.Matrix.1999...-FGT.mkv
 🔊 850 MB · Matrix.Dublado.PT-BR.mkv
-⚙️ Áudio trocado · fMP4             <- modo/contêiner (+ sync quando configurado)
+⚙️ Áudio trocado · HLS (seek nativo)       <- modo/contêiner (+ sync quando configurado)
 ```
+
+Os pares HLS aparecem primeiro. No fim da lista ficam as versões `fMP4 (sem seek)`, que são progressivas do início e não suportam pular para outra posição.
 
 - **Tamanho** vem de `behaviorHints.videoSize`; se não existir, é lido de `📦 24.5 GB` no título/descrição (ignorando `Mbps`).
 - **Filename** vem de `behaviorHints.filename`, depois da última linha da descrição que parece um arquivo de mídia, e por fim do parâmetro `file`/basename da URL.
@@ -99,12 +101,12 @@ Para vídeo 4K, o caminho e o buffer da mídia importam mais que o caminho do ma
 
 | Opção | Como o player recebe | Seek | Compatibilidade | Custo no servidor |
 | --- | --- | --- | --- | --- |
-| **fMP4** (`/remux`) | MP4 fragmentado progressivo (`video/mp4`), um `ffmpeg` por sessão | Range no meio do MP4 gerado; reinicia o `ffmpeg` com `-ss` quando precisa | Excelente em ExoPlayer, Nuvio e Web | 1 processo + até `BUFFER_MAX_BYTES` em RAM por sessão |
-| **HLS** (`/hls`) | Playlist VOD + segmentos `.ts` de 6s | Nativo: o player pede só o segmento do minuto desejado | Excelente em ExoPlayer/Nuvio/Stremio; funciona em players que não aceitam Range contínuo | 1 `ffmpeg` curto por segmento + cache RAM (256 MB) |
+| **fMP4** (`/remux`) | MP4 fragmentado progressivo (`video/mp4`), um `ffmpeg` por sessão | **Sem seek arbitrário:** só progressivo do início. Ao pular, o player reinicia o `ffmpeg` | ExoPlayer, Nuvio e Web para reprodução sequencial | 1 processo + até `BUFFER_MAX_BYTES` em RAM por sessão |
+| **HLS** (`/hls`) | Playlist VOD + segmentos `.ts` de 6s | Nativo: o player pede só o segmento do minuto desejado | **Recomendado** para ExoPlayer/Nuvio/Stremio com seek | 1 `ffmpeg` curto por segmento + cache RAM (256 MB) |
 | **MKV** (`/remux?format=mkv`) | Arquivo Matroska progressivo | Depende do player; `notWebReady` força player nativo | Ótimo em player nativo (Nuvio/VLC), ruim no Web | Igual ao fMP4 |
 | **MPEG-TS** (`/remux?format=ts`) | TS progressivo | Depende do player | Muito ampla, porém sem compressão de contêiner | Igual ao fMP4 |
 
-Resumo prático: **fMP4** é o padrão para começar (rápido, um processo só); **HLS** é melhor quando o *seek* precisa ser imediato em qualquer ponto e para players instáveis com Range; **MKV/TS** são alternativas de compatibilidade quando o player nativo reclama do fMP4.
+Resumo prático: use **HLS** para reprodução normal com seek (é o primeiro da lista). **fMP4** fica como alternativa de compatibilidade para reprodução sequencial, sem pular posição. **MKV/TS** são alternativas quando o player nativo reclama do HLS/fMP4.
 
 ## Requisitos
 

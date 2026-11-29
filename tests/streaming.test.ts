@@ -151,8 +151,8 @@ describe('Stremio Audio Swap end-to-end streaming', () => {
     assert.equal(streamRes.status, 200);
     const streamBody = (await streamRes.json()) as { streams: Array<{ url: string }> };
     assert.equal(streamBody.streams.length, 2);
-    assert.ok(streamBody.streams[0].url.includes('/remux?token='));
-    assert.ok(streamBody.streams[1].url.includes('/hls/'));
+    assert.ok(streamBody.streams[0].url.includes('/hls/'));
+    assert.ok(streamBody.streams[1].url.includes('/remux?token='));
   });
 
   it('supports HEAD and 206 Partial Content sequential Range requests on /remux without orphan processes', async () => {
@@ -276,10 +276,11 @@ describe('Stremio Audio Swap end-to-end streaming', () => {
       assert.equal(res.status, 200);
       const body = (await res.json()) as { streams: Array<{ name: string; title: string; url: string }> };
       assert.equal(body.streams.length, 2);
-      assert.ok(body.streams[0].name.includes('fMP4'));
+      assert.ok(body.streams[0].name.includes('HLS'));
       assert.ok(body.streams[0].name.includes('24.50 GB'));
       assert.ok(body.streams[0].title.includes('🎬 24.50 GB · Movie.2160p.REMUX.ENG.mkv'));
       assert.ok(body.streams[0].title.includes('🔊 2.1 GB · Movie.1080p.DUBLADO.PT-BR.mp4'));
+      assert.ok(body.streams[1].name.includes('fMP4 (sem seek)'));
 
       // Also test saving a pair via /api/pairs and retrieving it on /stream/movie/tt9999999.json
       const saveRes = await fetch(`${addonBaseUrl}/api/pairs`, {

@@ -6,7 +6,7 @@ import type { StreamPairConfig, StremioManifest, StremioStream } from './types.j
 export function buildManifest(): StremioManifest {
   return {
     id: 'community.audioswap.remux',
-    version: '1.3.4',
+    version: '1.3.5',
     name: 'audioswap',
     description:
       'Substitui ou injeta faixa de áudio combinando streams de um add-on Stremio sob demanda via HTTP Range requests e FFmpeg.',
@@ -56,6 +56,7 @@ export function buildStreamsForPairs(
   baseUrl: string
 ): StremioStream[] {
   const streams: StremioStream[] = [];
+  const remuxStreams: StremioStream[] = [];
   const seenUrls = new Set<string>();
 
   for (const pair of pairs) {
@@ -66,28 +67,13 @@ export function buildStreamsForPairs(
     const headerLine = pair.title ? `📌 ${pair.title}\n` : '';
     const summary = sizeSummary(pair);
 
-    // Progressive / Range-buffered remux. fMP4 works on ExoPlayer/Web; MKV and
-    // MPEG-TS are marked notWebReady so Stremio/Nuvio hand them to a native player.
-    const remuxUrl = `${baseUrl}/remux?token=${encodeURIComponent(token)}`;
-    if (!seenUrls.has(remuxUrl)) {
-      seenUrls.add(remuxUrl);
-      streams.push({
-        name: `🔄 ${formatLabel(pair.format)} · ${summary}`,
-        title: `${headerLine}${videoLine}\n${audioLine}\n⚙️ ${modeLabel(pair.audioMode)} · ${formatLabel(pair.format)}${offsetPart}`,
-        url: remuxUrl,
-        behaviorHints: {
-          notWebReady: pair.format === 'mkv' || pair.format === 'ts',
-          bingeGroup: `audioswap-${pair.format}-${pair.audioMode}`,
-        },
-      });
-    }
-
     // HLS On-Demand stream (native seek via Range requests per segment).
+    // Kept first: it is the only mode with reliable seek on ExoPlayer/Nuvio.
     const hlsUrl = `${baseUrl}/hls/${encodeURIComponent(token)}/playlist.m3u8`;
     if (!seenUrls.has(hlsUrl)) {
       seenUrls.add(hlsUrl);
       streams.push({
-        name: `🔄 HLS · ${summary}`,
+        name: `🔄 HLS (seek rápido) · ${summary}`,
         title: `${headerLine}${videoLine}\n${audioLine}\n⚙️ ${modeLabel(pair.audioMode)} · HLS (seek nativo)${offsetPart}`,
         url: hlsUrl,
         behaviorHints: {
@@ -96,9 +82,27 @@ export function buildStreamsForPairs(
         },
       });
     }
+
+    // Progressive / Range-buffered remux. This mode does not support arbitrary
+    // seek: the player can only read sequentially from the start. fMP4 works on
+    // ExoPlayer/Web; MKV and MPEG-TS are marked notWebReady for native players.
+    const remuxUrl = `${baseUrl}/remux?token=${encodeURIComponent(token)}`;
+    if (!seenUrls.has(remuxUrl)) {
+      seenUrls.add(remuxUrl);
+      remuxStreams.push({
+        name: `🔄 ${formatLabel(pair.format)} (sem seek) · ${summary}`,
+        title: `${headerLine}${videoLine}\n${audioLine}\n⚙️ ${modeLabel(pair.audioMode)} · ${formatLabel(pair.format)} (progressivo, sem seek)${offsetPart}`,
+        url: remuxUrl,
+        behaviorHints: {
+          notWebReady: pair.format === 'mkv' || pair.format === 'ts',
+          bingeGroup: `audioswap-${pair.format}-${pair.audioMode}`,
+        },
+      });
+    }
   }
 
-  return streams;
+  // HLS first: it is the seek-friendly mode. Progressive remuxes stay at the end.
+  return [...streams, ...remuxStreams];
 }
 
 export function renderConfigureHtml(config: AppConfig, existingConfigToken?: string): string {

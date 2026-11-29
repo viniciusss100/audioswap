@@ -1,6 +1,6 @@
 {
   "name": "audioswap",
-  "version": "1.3.4",
+  "version": "1.3.5",
   "description": "Stremio/Nuvio add-on that swaps or injects an audio track from a second source on demand using HTTP Range and FFmpeg.",
   "main": "dist/src/index.js",
   "scripts": {

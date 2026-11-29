@@ -90,12 +90,12 @@ describe('stream title formatting', () => {
 
     const streams = buildStreamsForPairs([pair], 'https://addon.example');
     assert.equal(streams.length, 2);
-    assert.ok(streams[0].name.startsWith('🔄 fMP4 · 24.50 GB + 2.1 GB'));
+    assert.ok(streams[0].name.startsWith('🔄 HLS (seek rápido) · 24.50 GB + 2.1 GB'));
     assert.ok(streams[0].title.includes('🎬 24.50 GB · Movie.2160p.mkv'));
     assert.ok(streams[0].title.includes('🔊 2.1 GB · Movie.DUBLADO.mkv'));
-    assert.ok(streams[0].title.includes('⚙️ Áudio trocado · fMP4'));
-    assert.ok(streams[1].name.startsWith('🔄 HLS'));
-    assert.ok(streams[1].title.includes('HLS (seek nativo)'));
+    assert.ok(streams[0].title.includes('HLS (seek nativo)'));
+    assert.ok(streams[1].name.startsWith('🔄 fMP4 (sem seek)'));
+    assert.ok(streams[1].title.includes('fMP4 (progressivo, sem seek)'));
   });
 
   it('deduplicates identical pairs', () => {
@@ -108,7 +108,8 @@ describe('stream title formatting', () => {
     };
     const streams = buildStreamsForPairs([pair, { ...pair }], 'https://addon.example');
     assert.equal(streams.length, 2);
-    assert.equal(streams[0].behaviorHints?.notWebReady, true);
+    assert.equal(streams[0].behaviorHints?.notWebReady, false);
+    assert.equal(streams[1].behaviorHints?.notWebReady, true);
     assert.ok(streams[0].title.includes('Novo áudio principal + original'));
   });
 });
