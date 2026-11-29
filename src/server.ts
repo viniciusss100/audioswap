@@ -78,6 +78,62 @@ function hostOf(rawUrl: string | undefined): string | null {
   }
 }
 
+interface RawStreamStats {
+  ok: boolean;
+  status: number;
+  total: number;
+  direct: number;
+  external: number;
+  infoHash: number;
+  error?: string;
+}
+
+async function fetchRawStreamStats(
+  manifestUrl: string,
+  type: string,
+  id: string,
+  config: AppConfig
+): Promise<RawStreamStats> {
+  const base = normalizeManifestBaseUrl(manifestUrl);
+  const safeType = encodeURIComponent(type).replace(/%3A/gi, ':');
+  const safeId = encodeURIComponent(id).replace(/%3A/gi, ':');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), config.upstreamTimeoutMs);
+  try {
+    const res = await fetch(`${base}/stream/${safeType}/${safeId}.json`, {
+      headers: { 'User-Agent': config.userAgent, Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      return { ok: false, status: res.status, total: 0, direct: 0, external: 0, infoHash: 0, error: `HTTP ${res.status}` };
+    }
+    const body = (await res.json()) as { streams?: unknown };
+    const streams = Array.isArray(body.streams)
+      ? (body.streams.filter((s) => s && typeof s === 'object') as Array<Record<string, unknown>>)
+      : [];
+    return {
+      ok: true,
+      status: res.status,
+      total: streams.length,
+      direct: streams.filter((s) => typeof s.url === 'string' && /^https?:/i.test(s.url)).length,
+      external: streams.filter((s) => typeof s.externalUrl === 'string').length,
+      infoHash: streams.filter((s) => typeof s.infoHash === 'string').length,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      total: 0,
+      direct: 0,
+      external: 0,
+      infoHash: 0,
+      error: (err as Error).message,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function localAddonHint(rawError: string, code = ''): string {
   const message = `${rawError} ${code}`.toLowerCase();
   if (message.includes('enotfound') || message.includes('getaddrinfo')) {
@@ -236,10 +292,15 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
     const upstreamUrl = decodedConfig?.upstreamManifestUrl || config.upstreamManifestUrl;
     const secondaryUrl = decodedConfig?.audioAddonManifestUrl;
 
-    const [primary, secondary] = await Promise.all([
+    const [primary, secondary, secondaryRaw] = await Promise.all([
       upstreamUrl ? fetchUpstreamStreams(upstreamUrl, type, id, config, logger) : Promise.resolve([]),
       secondaryUrl ? fetchUpstreamStreams(secondaryUrl, type, id, config, logger) : Promise.resolve(null),
+      secondaryUrl ? fetchRawStreamStats(secondaryUrl, type, id, config) : Promise.resolve(null),
     ]);
+    // Only make the extra raw request when the primary returned nothing; DMM
+    // rate-limits concurrent requests (429).
+    const primaryRaw =
+      primary.length === 0 && upstreamUrl ? await fetchRawStreamStats(upstreamUrl, type, id, config) : null;
 
     const pairs = autoPairStreams(primary, secondary, {
       audioMode: decodedConfig?.defaultAudioMode || config.defaultAudioMode,
@@ -256,11 +317,13 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
         configured: Boolean(upstreamUrl),
         host: hostOf(upstreamUrl),
         directStreams: primary.length,
+        raw: primaryRaw,
       },
       audioAddon: {
         configured: Boolean(secondaryUrl),
         host: hostOf(secondaryUrl),
         directStreams: secondary?.length ?? 0,
+        raw: secondaryRaw,
       },
       keywords: decodedConfig?.audioKeywords || null,
       pairs: pairs.map((pair) => ({
@@ -360,12 +423,31 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
     // 3. Query upstream Stremio add-on(s) dynamically when Stremio/Nuvio searches
     const upstreamUrl = decodedConfig?.upstreamManifestUrl || config.upstreamManifestUrl;
     if (upstreamUrl) {
-      const [primaryStreams, secondaryAudioStreams] = await Promise.all([
+      const secondaryStartedAt = Date.now();
+      let [primaryStreams, secondaryAudioStreams] = await Promise.all([
         fetchUpstreamStreams(upstreamUrl, type, id, config, logger),
         decodedConfig?.audioAddonManifestUrl
           ? fetchUpstreamStreams(decodedConfig.audioAddonManifestUrl, type, id, config, logger)
           : Promise.resolve(null),
       ]);
+
+      // AIOStreams/other add-ons can return an empty list transiently. Retry once
+      // when it happened quickly, so the configured secondary is not silently
+      // ignored and the primary (possibly PT-PT) audio is not used instead.
+      if (
+        decodedConfig?.audioAddonManifestUrl &&
+        (!secondaryAudioStreams || secondaryAudioStreams.length === 0) &&
+        Date.now() - secondaryStartedAt < 10_000
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        secondaryAudioStreams = await fetchUpstreamStreams(
+          decodedConfig.audioAddonManifestUrl,
+          type,
+          id,
+          config,
+          logger
+        );
+      }
 
       const autoPaired = autoPairStreams(primaryStreams, secondaryAudioStreams, {
         audioMode: decodedConfig?.defaultAudioMode || config.defaultAudioMode,

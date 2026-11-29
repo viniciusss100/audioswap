@@ -96,7 +96,17 @@ export function handleHlsSegment(
   });
 
   const managed = spawnManagedFfmpeg(args, config, logger.child({ hlsSegment: segmentIndex }));
-  let headersSent = false;
+  // Send headers immediately. Cloudflare Tunnel aborts slow origins that do not
+  // send response headers within ~15s, which happens with slow debrid 4K seeks.
+  res.status(200).set({
+    'Content-Type': 'video/mp2t',
+    // Keep Cloudflare/NPM from caching partial or failed segments.
+    'Cache-Control': 'no-store',
+    'X-Segment-Cache': 'miss',
+  });
+  res.flushHeaders();
+
+  let headersSent = true;
   let clientClosed = false;
   let generationCompleted = false;
   let cacheable = true;
@@ -136,15 +146,6 @@ export function handleHlsSegment(
       }
     }
     if (clientClosed || res.writableEnded) return;
-    if (!headersSent) {
-      headersSent = true;
-      res.status(200).set({
-        'Content-Type': 'video/mp2t',
-        // Keep Cloudflare/NPM from caching partial or failed segments.
-        'Cache-Control': 'no-store',
-        'X-Segment-Cache': 'miss',
-      });
-    }
     const ok = res.write(chunk);
     if (!ok) {
       managed.process.stdout.pause();

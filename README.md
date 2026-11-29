@@ -56,7 +56,8 @@ Quando o add-on busca os streams no add-on de origem, ele monta os pares por pon
   ```bash
   curl "https://swap.004123.xyz/<config>/api/diagnose?type=series&id=tt18224594:1:8"
   ```
-  A resposta mostra `upstream`, `audioAddon` (`configured`, `host`, `directStreams`) e os pares gerados.
+  A resposta mostra `upstream`, `audioAddon` (`configured`, `host`, `directStreams`, `raw`) e os pares gerados. Em `raw` você vê quantos streams vieram no total e quantos eram `externalUrl`/`infoHash` (não utilizáveis).
+- Se o secundário voltar vazio de forma transitória, o addon tenta uma segunda vez antes de cair no áudio do primário.
 
 ## Add-ons locais (LAN / Docker)
 
@@ -99,7 +100,8 @@ Para vídeo 4K, o caminho e o buffer da mídia importam mais que o caminho do ma
   tcp_nodelay on;
   ```
 - **Cache de segmentos HLS:** segmentos gerados ficam em RAM (`HLS_SEGMENT_CACHE_BYTES`, 256 MB / 10 min). Se o player repetir o mesmo segmento após um stall ou seek, ele é servido na hora, sem reiniciar o `ffmpeg`.
-- **Fallback 1080p:** quando os melhores vídeos são 4K, a lista inclui uma opção 1080p/720p mais leve para conexões que não sustentam o bitrate 4K.
+- **Cloudflare + segmentos lentos:** o addon envia os headers do segmento imediatamente. Sem isso, o Cloudflare devolvia 502 quando o `ffmpeg` demorava >15s para o primeiro byte. Se o player desistir, a geração continua em background e o próximo retry vem do cache.
+- **Fallback 1080p:** quando os melhores vídeos são 4K, a lista inclui uma opção 1080p/720p mais leve. Se o add-on primário não tiver 1080p, ela pode vir do add-on secundário (ex.: AIOStreams), mantendo o áudio do secundário.
 - **Fontes DMM/TorBox 4K:** alguns links demoram 10s+ para o primeiro segmento HLS. Se o player abortar, o addon continua gerando e cacheia o segmento; o retry fica instantâneo. Para evitar a espera inicial, use a opção 1080p.
 - **Buffers recomendados para 4K:**
   ```env

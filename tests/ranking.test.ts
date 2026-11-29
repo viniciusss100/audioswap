@@ -132,6 +132,22 @@ describe('stream ranking', () => {
     assert.equal(pairs[0].audioUrl, bigSameCut.url);
   });
 
+  it('uses the secondary add-on as a 1080p video fallback', () => {
+    const primary4k = stream('p4k', 'Show.S01E01.2160p.WEB-DL.H.265-AAA.mkv', 20, '⏱️ 45m');
+    const secondaryAudio = stream('sec-audio', 'Show.S01E01.1080p.WEB-DL.DUAL-BiOMA.mkv', 3, 'Dublado ⏱️ 45m');
+    const secondary1080 = stream('sec-1080', 'Show.S01E01.1080p.WEB-DL.H.264-BBB.mkv', 4, '⏱️ 45m');
+
+    const pairs = autoPairStreams([primary4k], [secondaryAudio, secondary1080], {
+      audioMode: 'replace',
+      format: 'fmp4',
+      audioOffsetMs: 0,
+      audioKeywords: KEYWORDS,
+    });
+
+    assert.ok(pairs.length >= 1);
+    assert.ok(pairs.some((pair) => pair.videoUrl === secondary1080.url));
+  });
+
   it('keeps the pair list short (default 3) even with many candidates', () => {
     const streams: UpstreamStremioStream[] = [];
     for (let i = 0; i < 5; i += 1) {

@@ -110,7 +110,7 @@ export function buildFfmpegArgs(options: BuildFfmpegArgsOptions): string[] {
   } else if (format === 'mkv') {
     args.push('-f', 'matroska');
   } else {
-    args.push('-f', 'mpegts');
+    args.push('-mpegts_flags', '+resend_headers', '-f', 'mpegts');
     if (typeof hlsTimestampOffset === 'number' && hlsTimestampOffset >= 0) {
       args.push('-output_ts_offset', hlsTimestampOffset.toFixed(3));
     }

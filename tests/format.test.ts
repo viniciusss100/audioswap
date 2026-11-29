@@ -62,6 +62,17 @@ describe('upstream metadata extraction', () => {
     assert.equal(meta.size, '2.1 GB');
   });
 
+  it('reads the size from the stream name when DMM omits videoSize', () => {
+    const meta = extractStreamMetadata({
+      name: '4K • HEVC • 8.29 GB',
+      title: 'Blade.Runner.2099.S01E08.2160p.AMZN.WEB-DL.DV.HDR.H.265.mkv\nDD 2.0 • 🇷🇺 🇬🇧\n🎬 DMM Cast TB',
+      url: 'https://debridmediamanager.com/api/stremio-tb/x/play/1?file=Blade.Runner.2099.S01E08.2160p.AMZN.WEB-DL.DV.HDR.H.265.mkv',
+      behaviorHints: { audioLanguages: ['rus', 'eng'] },
+    });
+    assert.equal(meta.filename, 'Blade.Runner.2099.S01E08.2160p.AMZN.WEB-DL.DV.HDR.H.265.mkv');
+    assert.equal(meta.size, '8.29 GB');
+  });
+
   it('recovers the full filename from the URL when the add-on truncates it', () => {
     const meta = extractStreamMetadata({
       name: '[TB] DMM 2160p',

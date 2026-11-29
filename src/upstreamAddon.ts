@@ -107,7 +107,7 @@ export async function fetchUpstreamStreams(
 }
 
 export function extractStreamMetadata(s: UpstreamStremioStream): { filename: string; size?: string } {
-  const lines = [s.title, s.description]
+  const lines = [s.name, s.title, s.description]
     .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
     .join('\n')
     .split(/\r?\n/)
@@ -475,11 +475,24 @@ export function autoPairStreams(
   const videoPool = nonBrazilianVideos.length > 0 ? nonBrazilianVideos : rankedPrimary;
   const videoCandidates = videoPool.slice(0, 3);
 
+  // The audio add-on can also provide a lighter 1080p/720p video fallback.
+  // This is useful when the primary add-on only returns slow 4K remux/cast links.
+  const secondaryVideoPool = secondary
+    ? rankStreams(secondary, keywords, 'video').filter((item) => !item.score.isBrazilianGroup)
+    : [];
+  const fallbackVideoPool = [...videoPool];
+  for (const item of secondaryVideoPool) {
+    if (!fallbackVideoPool.some((candidate) => candidate.stream.url === item.stream.url)) {
+      fallbackVideoPool.push(item);
+    }
+  }
+
   // Always offer a lighter 1080p/720p video option when the top candidates are 4K.
   // It is a fallback for connections that cannot sustain a 4K bitrate.
-  if (!videoCandidates.some((item) => item.score.resolutionRank <= 3)) {
-    const bestLower = videoPool.find(
+  if (!videoCandidates.some((item) => item.score.resolutionRank >= 1 && item.score.resolutionRank <= 3)) {
+    const bestLower = fallbackVideoPool.find(
       (item) =>
+        item.score.resolutionRank >= 1 &&
         item.score.resolutionRank <= 3 &&
         !videoCandidates.some((candidate) => candidate.stream.url === item.stream.url)
     );
@@ -582,13 +595,14 @@ export function autoPairStreams(
   // Reserve a lighter 1080p/720p pair when every selected pair is 4K, so the
   // user always has a lower-bitrate fallback in the list.
   const lowerVideoUrls = new Set(
-    videoPool
-      .filter((item) => item.score.resolutionRank <= 3)
+    fallbackVideoPool
+      .filter((item) => item.score.resolutionRank >= 1 && item.score.resolutionRank <= 3)
       .map((item) => item.stream.url!)
   );
   if (pairs.length > 0 && !pairs.some((pair) => lowerVideoUrls.has(pair.videoUrl))) {
     const lowerCombo = combos.find(
       (combo) =>
+        combo.video.score.resolutionRank >= 1 &&
         combo.video.score.resolutionRank <= 3 &&
         !used.has(`${combo.video.stream.url}|${combo.audio.stream.url}`)
     );
