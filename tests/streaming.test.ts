@@ -207,8 +207,17 @@ describe('Stremio Audio Swap end-to-end streaming', () => {
     const segRes = await fetch(`${addonBaseUrl}/hls/${encodeURIComponent(pairToken)}/seg/1.ts`);
     assert.equal(segRes.status, 200);
     assert.equal(segRes.headers.get('content-type'), 'video/mp2t');
+    assert.equal(segRes.headers.get('x-segment-cache'), 'miss');
     const segBuf = Buffer.from(await segRes.arrayBuffer());
     assert.ok(segBuf.length > 1000);
+
+    // The same segment must come from the in-memory cache on a player retry.
+    await new Promise((r) => setTimeout(r, 200));
+    const cachedSegRes = await fetch(`${addonBaseUrl}/hls/${encodeURIComponent(pairToken)}/seg/1.ts`);
+    assert.equal(cachedSegRes.status, 200);
+    assert.equal(cachedSegRes.headers.get('x-segment-cache'), 'hit');
+    const cachedSegBuf = Buffer.from(await cachedSegRes.arrayBuffer());
+    assert.ok(cachedSegBuf.equals(segBuf));
 
     // Verify remuxed segment with ffprobe
     const segPath = path.join(tmpDir, 'seg1.ts');

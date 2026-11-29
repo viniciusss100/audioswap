@@ -72,11 +72,11 @@ curl "http://localhost:7004/api/test-addon?manifestUrl=http://aiostreams:3054/ma
 
 ## Desempenho (buffering, NPM e Cloudflare)
 
-Para vídeo 4K, o caminho da mídia importa mais que o caminho do manifesto:
+Para vídeo 4K, o caminho e o buffer da mídia importam mais que o caminho do manifesto:
 
-- **Use um domínio direto no NPM para as URLs de mídia.** Cloudflare Tunnel adiciona latência e reduz a vazão; o NPM direto entrega o mesmo stream mais rápido.
-- `PUBLIC_URL` pode continuar sendo o domínio público/Cloudflare (UI e manifesto), e `STREAM_BASE_URL` aponta para o domínio direto do NPM. As URLs de `/remux` e `/hls` usam `STREAM_BASE_URL`; o manifesto e o `/configure` continuam em `PUBLIC_URL`.
-- No proxy host do NPM, mantenha buffering desligado:
+- **Cloudflare Tunnel (padrão atual):** o manifesto e a mídia usam `PUBLIC_URL`/`STREAM_BASE_URL` no domínio do tunnel. O `cloudflared` roda com IPv4 forçado, `--retries 10` e QUIC; o container responde em `http://audioswap:7004`.
+- **Alternativa direta:** se o tunnel estiver limitando a vazão, aponte `STREAM_BASE_URL` para um domínio direto do NPM. O NPM costuma ter menos overhead de borda. As URLs de `/remux` e `/hls` usam `STREAM_BASE_URL`; o manifesto e o `/configure` continuam em `PUBLIC_URL`.
+- **No NPM**, mantenha buffering desligado:
   ```nginx
   proxy_buffering off;
   proxy_request_buffering off;
@@ -85,7 +85,9 @@ Para vídeo 4K, o caminho da mídia importa mais que o caminho do manifesto:
   gzip off;
   tcp_nodelay on;
   ```
-- Para 4K, aumente o buffer por sessão e o tempo de inatividade:
+- **Cache de segmentos HLS:** segmentos gerados ficam em RAM (`HLS_SEGMENT_CACHE_BYTES`, 256 MB / 10 min). Se o player repetir o mesmo segmento após um stall ou seek, ele é servido na hora, sem reiniciar o `ffmpeg`.
+- **Fallback 1080p:** quando os melhores vídeos são 4K, a lista inclui uma opção 1080p/720p mais leve para conexões que não sustentam o bitrate 4K.
+- **Buffers recomendados para 4K:**
   ```env
   BUFFER_MAX_BYTES=67108864   # 64 MB por sessão
   SESSION_IDLE_MS=120000      # 2 min
@@ -98,7 +100,7 @@ Para vídeo 4K, o caminho da mídia importa mais que o caminho do manifesto:
 | Opção | Como o player recebe | Seek | Compatibilidade | Custo no servidor |
 | --- | --- | --- | --- | --- |
 | **fMP4** (`/remux`) | MP4 fragmentado progressivo (`video/mp4`), um `ffmpeg` por sessão | Range no meio do MP4 gerado; reinicia o `ffmpeg` com `-ss` quando precisa | Excelente em ExoPlayer, Nuvio e Web | 1 processo + até `BUFFER_MAX_BYTES` em RAM por sessão |
-| **HLS** (`/hls`) | Playlist VOD + segmentos `.ts` de 6s | Nativo: o player pede só o segmento do minuto desejado | Excelente em ExoPlayer/Nuvio/Stremio; funciona em players que não aceitam Range contínuo | 1 `ffmpeg` curto por segmento pedido; sem buffer grande em RAM |
+| **HLS** (`/hls`) | Playlist VOD + segmentos `.ts` de 6s | Nativo: o player pede só o segmento do minuto desejado | Excelente em ExoPlayer/Nuvio/Stremio; funciona em players que não aceitam Range contínuo | 1 `ffmpeg` curto por segmento + cache RAM (256 MB) |
 | **MKV** (`/remux?format=mkv`) | Arquivo Matroska progressivo | Depende do player; `notWebReady` força player nativo | Ótimo em player nativo (Nuvio/VLC), ruim no Web | Igual ao fMP4 |
 | **MPEG-TS** (`/remux?format=ts`) | TS progressivo | Depende do player | Muito ampla, porém sem compressão de contêiner | Igual ao fMP4 |
 
@@ -174,6 +176,8 @@ No `docker-compose.yml`, a imagem publicada é `ghcr.io/${GHCR_OWNER:-viniciusss
 | `SESSION_IDLE_MS` | `30000` | Tempo de inatividade antes de encerrar sessão Range. Para 4K, use `120000`. |
 | `BUFFER_MAX_BYTES` | `16777216` | Tamanho máximo da janela em RAM por sessão (16 MB). Para 4K, use `67108864` (64 MB). |
 | `HLS_SEGMENT_DURATION` | `6` | Duração de cada segmento HLS em segundos |
+| `HLS_SEGMENT_CACHE_BYTES` | `268435456` | Cache em RAM dos segmentos HLS (256 MB). Evita regenerar o mesmo segmento em retries/seeks. |
+| `HLS_SEGMENT_CACHE_TTL_MS` | `600000` | Tempo de vida de cada segmento no cache (10 min). |
 | `DEFAULT_FORMAT` | `fmp4` | Contêiner padrão: `fmp4`, `mkv` ou `ts` |
 | `DEFAULT_AUDIO_MODE` | `replace` | `replace`, `add` ou `add-keep-original` |
 

@@ -15,6 +15,7 @@ import { handleHlsPlaylist, handleHlsSegment } from './hls.js';
 import type { Logger } from './logger.js';
 import { checkUpstreamRangeSupport, probeMediaUrl } from './probe.js';
 import { RemuxSessionManager } from './rangeSession.js';
+import { SegmentCache } from './segmentCache.js';
 import { PairStore } from './store.js';
 import { buildManifest, buildStreamsForPairs, renderConfigureHtml } from './stremio.js';
 import type { StreamPairConfig } from './types.js';
@@ -89,6 +90,7 @@ export interface AppInstance {
   app: Express;
   sessionManager: RemuxSessionManager;
   pairStore: PairStore;
+  segmentCache: SegmentCache;
   shutdown: () => void;
 }
 
@@ -98,6 +100,7 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
 
   const sessionManager = new RemuxSessionManager(config, logger);
   const pairStore = new PairStore(config.storePath, logger);
+  const segmentCache = new SegmentCache(config.hlsSegmentCacheBytes, config.hlsSegmentCacheTtlMs);
 
   app.use(cors());
   app.use(express.json({ limit: '1mb' }));
@@ -394,7 +397,7 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
       res.status(400).json({ error: 'Invalid HLS segment request' });
       return;
     }
-    handleHlsSegment(req, res, index, pair, config, logger);
+    handleHlsSegment(req, res, token, index, pair, config, logger, segmentCache);
   });
 
   const shutdown = () => {
@@ -402,5 +405,5 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
     killAllActiveFfmpeg('server shutdown');
   };
 
-  return { app, sessionManager, pairStore, shutdown };
+  return { app, sessionManager, pairStore, segmentCache, shutdown };
 }

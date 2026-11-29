@@ -216,6 +216,25 @@ describe('Brazilian release groups', () => {
     assert.ok(pairs.length >= 1);
     assert.ok(pairs.some((pair) => pair.videoUrl === brVideo.url || pair.videoUrl === brAudio.url));
   });
+  it('always includes a lighter 1080p video option when the top candidates are 4K', () => {
+    const videos = [
+      stream('v4k-1', 'Show.S01E01.2160p.WEB-DL.H.265-AAA.mkv', 20, '⏱️ 45m'),
+      stream('v4k-2', 'Show.S01E01.2160p.WEB-DL.H.265-BBB.mkv', 19, '⏱️ 45m'),
+      stream('v4k-3', 'Show.S01E01.2160p.WEB-DL.H.265-CCC.mkv', 18, '⏱️ 45m'),
+      stream('v1080', 'Show.S01E01.1080p.WEB-DL.H.264-DDD.mkv', 4, '⏱️ 45m'),
+    ];
+    const audio = stream('audio-br', 'Show.S01E01.2160p.WEB-DL.DUAL-BiOMA.mkv', 5, 'Dublado ⏱️ 45m');
+
+    const pairs = autoPairStreams([...videos, audio], null, {
+      audioMode: 'replace',
+      format: 'fmp4',
+      audioOffsetMs: 0,
+      audioKeywords: KEYWORDS,
+    });
+
+    assert.equal(pairs.length, 3);
+    assert.ok(pairs.some((pair) => pair.videoUrl === videos[3].url));
+  });
 });
 
 describe('sync affinity', () => {

@@ -3,6 +3,7 @@ import type { AppConfig } from './config.js';
 import { buildFfmpegArgs, spawnManagedFfmpeg } from './ffmpeg.js';
 import type { Logger } from './logger.js';
 import { probeMediaUrl } from './probe.js';
+import type { SegmentCache } from './segmentCache.js';
 import type { StreamPairConfig } from './types.js';
 
 /**
@@ -63,13 +64,27 @@ export async function handleHlsPlaylist(
 export function handleHlsSegment(
   req: Request,
   res: Response,
+  token: string,
   segmentIndex: number,
   pair: StreamPairConfig,
   config: AppConfig,
-  logger: Logger
+  logger: Logger,
+  segmentCache: SegmentCache
 ): void {
   const segDur = config.hlsSegmentDuration;
   const startSeconds = segmentIndex * segDur;
+  const cacheKey = `${token}|${segmentIndex}`;
+
+  const cached = segmentCache.get(cacheKey);
+  if (cached) {
+    res.status(200).set({
+      'Content-Type': 'video/mp2t',
+      'Content-Length': String(cached.length),
+      'Cache-Control': 'no-store',
+      'X-Segment-Cache': 'hit',
+    }).end(cached);
+    return;
+  }
 
   const args = buildFfmpegArgs({
     pair,
@@ -83,6 +98,10 @@ export function handleHlsSegment(
   const managed = spawnManagedFfmpeg(args, config, logger.child({ hlsSegment: segmentIndex }));
   let headersSent = false;
   let closed = false;
+  let responseCompleted = false;
+  let cacheable = true;
+  let cachedBytes = 0;
+  const chunks: Buffer[] = [];
 
   const cleanup = (reason: string) => {
     if (closed) return;
@@ -95,11 +114,23 @@ export function handleHlsSegment(
 
   managed.process.stdout.on('data', (chunk: Buffer) => {
     if (closed) return;
+    if (cacheable) {
+      if (cachedBytes + chunk.length <= config.hlsSegmentCacheBytes) {
+        chunks.push(chunk);
+        cachedBytes += chunk.length;
+      } else {
+        cacheable = false;
+        chunks.length = 0;
+        cachedBytes = 0;
+      }
+    }
     if (!headersSent) {
       headersSent = true;
       res.status(200).set({
         'Content-Type': 'video/mp2t',
-        'Cache-Control': 'public, max-age=60',
+        // Keep Cloudflare/NPM from caching partial or failed segments.
+        'Cache-Control': 'no-store',
+        'X-Segment-Cache': 'miss',
       });
     }
     const ok = res.write(chunk);
@@ -119,12 +150,16 @@ export function handleHlsSegment(
           detail: managed.getRecentStderr(),
         });
       } else {
+        responseCompleted = true;
         res.end();
       }
     }
   });
 
   managed.process.on('close', (code) => {
+    if (code === 0 && responseCompleted && cacheable && chunks.length > 0) {
+      segmentCache.set(cacheKey, Buffer.concat(chunks, cachedBytes));
+    }
     if (code !== 0 && !closed && !headersSent && !res.headersSent) {
       res.status(502).json({
         error: 'HLS segment remux failed',

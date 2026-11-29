@@ -454,7 +454,22 @@ export function autoPairStreams(
   // BR groups should be the second source (audio), never the first (video),
   // unless there is no non-BR video at all.
   const nonBrazilianVideos = rankedPrimary.filter((item) => !item.score.isBrazilianGroup);
-  const videoCandidates = (nonBrazilianVideos.length > 0 ? nonBrazilianVideos : rankedPrimary).slice(0, 3);
+  const videoPool = nonBrazilianVideos.length > 0 ? nonBrazilianVideos : rankedPrimary;
+  const videoCandidates = videoPool.slice(0, 3);
+
+  // Always offer a lighter 1080p/720p video option when the top candidates are 4K.
+  // It is a fallback for connections that cannot sustain a 4K bitrate.
+  if (!videoCandidates.some((item) => item.score.resolutionRank <= 3)) {
+    const bestLower = videoPool.find(
+      (item) =>
+        item.score.resolutionRank <= 3 &&
+        !videoCandidates.some((candidate) => candidate.stream.url === item.stream.url)
+    );
+    if (bestLower) {
+      if (videoCandidates.length >= 3) videoCandidates[2] = bestLower;
+      else videoCandidates.push(bestLower);
+    }
+  }
 
   const mergeAudioPool = (pool: RankedStream[], nonBrLimit: number, brLimit: number): RankedStream[] => {
     const nonBr = pool.filter((item) => !item.score.isBrazilianGroup).slice(0, nonBrLimit);
@@ -544,6 +559,29 @@ export function autoPairStreams(
     if (used.has(key)) continue;
     used.add(key);
     pairs.push(toPair(combo));
+  }
+
+  // Reserve a lighter 1080p/720p pair when every selected pair is 4K, so the
+  // user always has a lower-bitrate fallback in the list.
+  const lowerVideoUrls = new Set(
+    videoPool
+      .filter((item) => item.score.resolutionRank <= 3)
+      .map((item) => item.stream.url!)
+  );
+  if (pairs.length > 0 && !pairs.some((pair) => lowerVideoUrls.has(pair.videoUrl))) {
+    const lowerCombo = combos.find(
+      (combo) =>
+        combo.video.score.resolutionRank <= 3 &&
+        !used.has(`${combo.video.stream.url}|${combo.audio.stream.url}`)
+    );
+    if (lowerCombo) {
+      const lowerPair = toPair(lowerCombo);
+      if (pairs.length >= maxPairs && maxPairs >= 2) {
+        pairs[pairs.length - 1] = lowerPair;
+      } else if (pairs.length < maxPairs) {
+        pairs.push(lowerPair);
+      }
+    }
   }
 
   return pairs;
