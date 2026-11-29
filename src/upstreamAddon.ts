@@ -1,4 +1,5 @@
 import type { AppConfig, AudioMode, OutputFormat } from './config.js';
+import { isBrazilianReleaseGroup, normalizeReleaseGroup } from './brazilianGroups.js';
 import { isValidHttpUrl } from './encoding.js';
 import {
   filenameFromLine,
@@ -221,10 +222,16 @@ function releaseSourceLabel(text: string): string {
 }
 
 function releaseGroupFromText(text: string): string {
-  const tag = /🏷️\s*([a-z0-9._-]+)/i.exec(text);
-  if (tag) return tag[1].toLowerCase().replace(/[^a-z0-9]/g, '');
-  const suffix = /-([a-z0-9]+)\.(?:mkv|mp4|avi|mov|ts|m2ts)$/i.exec(text);
-  return suffix ? suffix[1].toLowerCase() : '';
+  const tag = /🏷️\s*([^\n]+)/i.exec(text);
+  if (tag) {
+    const raw = tag[1].split(
+      /\s{2,}|[\u{1F4E1}\u{1F4FA}\u{1F3A7}\u{1F4E6}\u{1F5E3}\u{1F4AC}\u{1F465}\u{1F4C5}]/u
+    )[0];
+    const normalized = normalizeReleaseGroup(raw);
+    if (normalized) return normalized;
+  }
+  const suffix = /-([a-z0-9.]+)\.(?:mkv|mp4|avi|mov|ts|m2ts)$/i.exec(text);
+  return suffix ? normalizeReleaseGroup(suffix[1]) : '';
 }
 
 function releaseEdition(text: string): string {
@@ -283,16 +290,17 @@ export interface StreamScore {
   hasAudioTag: boolean;
   keywordHits: number;
   release: ReleaseMeta;
+  isBrazilianGroup: boolean;
   /** Higher is better for the video role. */
   videoScore: number;
-  /** Higher is better for the audio role: dub tag + small/1080p file. */
+  /** Higher is better for the audio role: dub tag + small/1080p file + BR group. */
   audioScore: number;
 }
 
 /**
  * Scores an upstream stream for the two roles. Video prefers resolution,
  * source quality and larger files; audio prefers an explicit dub/dual tag,
- * 1080p/720p sources and *smaller* files (only the audio track is used).
+ * 1080p/720p sources, a Brazilian release group and *smaller* files.
  */
 export function scoreUpstreamStream(
   stream: UpstreamStremioStream,
@@ -313,6 +321,8 @@ export function scoreUpstreamStream(
   const hdrRank = hdrScore(text);
   const hasAudioTag = AUDIO_TAG_RE.test(text);
   const keywordHits = keywords.filter((keyword) => text.includes(keyword.toLowerCase())).length;
+  const release = buildReleaseMeta(text, resolutionRank);
+  const isBrazilianGroup = isBrazilianReleaseGroup(release.releaseGroup);
 
   const sizeBonus = sizeGb > 0 ? Math.min(12, Math.log10(Math.max(sizeGb, 0.1)) * 3) : 0;
   const videoScore = resolutionRank * 100 + sourceRank * 15 + hdrRank * 8 + sizeBonus;
@@ -325,7 +335,8 @@ export function scoreUpstreamStream(
     Math.min(4, keywordHits) * 15 +
     audioResolutionBonus +
     sourceRank * 0.5 -
-    Math.min(sizeGb, 60) * 1.0;
+    Math.min(sizeGb, 60) * 1.0 +
+    (isBrazilianGroup ? 300 : 0);
 
   return {
     filename: meta.filename,
@@ -336,7 +347,8 @@ export function scoreUpstreamStream(
     sourceRank,
     hasAudioTag,
     keywordHits,
-    release: buildReleaseMeta(text, resolutionRank),
+    release,
+    isBrazilianGroup,
     videoScore,
     audioScore,
   };
@@ -416,9 +428,10 @@ export function matchesRequestedEpisode(stream: UpstreamStremioStream, contentId
 
 /**
  * Automatically pairs video and audio streams fetched from one or two Stremio add-ons.
+ * - Brazilian release groups are audio-only: they are removed from the video pool
+ *   whenever a non-Brazilian video exists, and boosted for the audio role.
  * - Video candidates are ranked by resolution/source quality.
- * - Audio candidates are ranked by dub tag and then by *smaller* size, because only
- *   the audio track is used (a 2 GB 1080p dub is better than a 60 GB 4K remux).
+ * - Audio candidates are ranked by sync, dub tag, Brazilian group and size.
  * - Combination order is scored, with a cap of 2 pairs per source to keep variety.
  * - Default maxPairs is 3, so the list stays short (3 pairs x fMP4/HLS).
  */
@@ -443,7 +456,10 @@ export function autoPairStreams(
   const secondary = secondaryAudioStreams ? filterByEpisode(secondaryAudioStreams) : null;
 
   const rankedPrimary = rankStreams(primary, keywords, 'video');
-  const videoCandidates = rankedPrimary.slice(0, 3);
+  // BR groups should be the second source (audio), never the first (video),
+  // unless there is no non-BR video at all.
+  const nonBrazilianVideos = rankedPrimary.filter((item) => !item.score.isBrazilianGroup);
+  const videoCandidates = (nonBrazilianVideos.length > 0 ? nonBrazilianVideos : rankedPrimary).slice(0, 3);
 
   let audioCandidates: RankedStream[];
   if (secondary && secondary.length > 0) {

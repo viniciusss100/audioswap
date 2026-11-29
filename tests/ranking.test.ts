@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { isBrazilianReleaseGroup } from '../src/brazilianGroups.js';
 import {
   autoPairStreams,
   matchesRequestedEpisode,
@@ -155,6 +156,48 @@ describe('stream ranking', () => {
     assert.equal(pairs[0].videoUrl, videos[0].url);
     assert.ok(audios.some((audio) => audio.url === pairs[0].audioUrl));
     assert.equal(pairs[0].audioOffsetMs, 250);
+  });
+});
+
+describe('Brazilian release groups', () => {
+  it('recognizes groups from the Nuvio BR profile', () => {
+    assert.equal(isBrazilianReleaseGroup('BiOMA'), true);
+    assert.equal(isBrazilianReleaseGroup('BRHD'), true);
+    assert.equal(isBrazilianReleaseGroup('Rick.SD'), true);
+    assert.equal(isBrazilianReleaseGroup('NTb'), false);
+    assert.equal(isBrazilianReleaseGroup('Kitsune'), false);
+  });
+
+  it('uses a non-Brazilian video and a Brazilian audio source', () => {
+    const brVideo = stream('br-video', 'Show.S01E01.2160p.ATV.WEB-DL.DUAL-BiOMA.mkv', 6.1, '⏱️ 36m');
+    const enVideo = stream('en-video', 'Show.S01E01.2160p.ATV.WEB-DL.H.265-NTb.mkv', 5.9, '⏱️ 36m');
+    const brAudio = stream('br-audio', 'Show.S01E01.2160p.ATV.WEB-DL.DUAL-BRHD.mkv', 4.1, '⏱️ 36m');
+
+    const pairs = autoPairStreams([brVideo, enVideo, brAudio], null, {
+      audioMode: 'replace',
+      format: 'fmp4',
+      audioOffsetMs: 0,
+      audioKeywords: KEYWORDS,
+    });
+
+    assert.ok(pairs.length >= 1);
+    assert.equal(pairs[0].videoUrl, enVideo.url);
+    assert.equal(pairs[0].audioUrl, brAudio.url);
+  });
+
+  it('falls back to a BR video when there is no other video', () => {
+    const brVideo = stream('br-video-1', 'Show.S01E01.2160p.WEB-DL.DUAL-BiOMA.mkv', 6, '⏱️ 36m');
+    const brAudio = stream('br-audio-2', 'Show.S01E01.2160p.WEB-DL.DUAL-BRHD.mkv', 4, '⏱️ 36m');
+
+    const pairs = autoPairStreams([brVideo, brAudio], null, {
+      audioMode: 'replace',
+      format: 'fmp4',
+      audioOffsetMs: 0,
+      audioKeywords: KEYWORDS,
+    });
+
+    assert.ok(pairs.length >= 1);
+    assert.ok(pairs.some((pair) => pair.videoUrl === brVideo.url || pair.videoUrl === brAudio.url));
   });
 });
 

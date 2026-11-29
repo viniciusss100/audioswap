@@ -38,6 +38,7 @@ Cada par gera duas entradas, com nome curto e detalhes em até 3 linhas:
 Quando o add-on busca os streams no add-on de origem, ele monta os pares por pontuação:
 
 - **Sincronia primeiro:** a fonte de áudio precisa ser o mesmo corte/edição do vídeo. Quando o add-on de origem informa a duração (`⏱️`), o add-on compara as durações e descarta fontes com diferença grande (ex.: 75s a mais). Sem duração, usa resolução, fonte (ATV/AMZN/BluRay) e grupo de release como proxy.
+- **Grupos brasileiros:** os grupos do perfil Nuvio **BR Best Quality** (regras Sterzeck) são tratados como fonte de áudio. Eles não são escolhidos como vídeo quando existe um vídeo de outro grupo, e recebem prioridade como segunda fonte. A lista fica em `src/brazilianGroups.ts`.
 - **Vídeo:** resolução (2160p > 1080p > 720p), fonte (REMUX > BluRay > WEB-DL > WEBRip), HDR e tamanho maior.
 - **Áudio:** depois da sincronia, exige uma marca de dublagem/dual/idioma (ou uma das palavras-chave configuradas) e prefere **1080p/720p com arquivo menor**, porque só a faixa de áudio é usada.
 - **Combinação:** os pares são ordenados pela soma das notas, com no máximo **2 pares por fonte** para variar. O padrão é **3 pares** (6 entradas no Stremio/Nuvio: 3× fMP4 + 3× HLS).
