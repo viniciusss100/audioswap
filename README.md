@@ -45,16 +45,16 @@ Quando o add-on busca os streams no add-on de origem, ele monta os pares por pon
 
 ## Add-ons locais (LAN / Docker)
 
-O add-on consulta o manifesto de origem **pelo servidor**, não pela TV. Isso significa que a TV não precisa alcançar o add-on de origem — basta o servidor alcançar. Exemplos de URLs:
+O add-on consulta o manifesto de origem **pelo servidor**, não pela TV. Isso significa que a TV não precisa alcançar o add-on de origem — basta o servidor alcançar. Exemplos usando o **AIOStreams**:
 
-| Onde está o add-on de origem | URL a usar no `/configure` |
+| Onde está o AIOStreams | URL a usar no `/configure` |
 | --- | --- |
 | Outro container na rede `proxy` | `http://aiostreams:3054/stremio/<uuid>/<senha>/manifest.json` |
-| Processo no próprio host | `http://IP-DO-HOST:PORTA/manifest.json` (ex.: `http://IP-DO-HOST:PORTA/manifest.json`) |
-| Outro PC da LAN | `http://IP-DO-PC:PORTA/manifest.json` |
-| Público (HTTPS) | `https://aios.exemplo.com/stremio/<uuid>/<senha>/manifest.json` |
+| Processo no próprio host | `http://IP-DO-HOST:PORTA/stremio/<uuid>/<senha>/manifest.json` |
+| Outro PC da LAN | `http://IP-DO-PC:PORTA/stremio/<uuid>/<senha>/manifest.json` |
+| Público (HTTPS) | `https://seu-dominio.com/stremio/<uuid>/<senha>/manifest.json` |
 
-O `docker-compose.yml` inclui `extra_hosts: host.docker.internal:host-gateway`, mas neste servidor o `docker0` está inativo e as portas publicadas no host **não** são alcançáveis a partir da rede `proxy` (o Docker exclui o tráfego da própria bridge no DNAT). Por isso, para add-ons locais em container, prefira o nome do serviço:
+Para add-ons locais em container, prefira o nome do serviço:
 
 - AIOStreams: `http://aiostreams:3054/stremio/<uuid>/<senha>/manifest.json`
 
@@ -100,20 +100,21 @@ npm run dev
 
 ## Deploy com Docker
 
-O addon é um stack standalone com projeto e container `audioswap` (fora do compose raiz, mas na rede `proxy`):
+O add-on é um stack standalone com projeto e container `audioswap`, na rede `proxy`:
 
 ```bash
-cd /home/ubuntu/stremio-audio-swap
+git clone https://github.com/viniciusss100/audioswap.git
+cd audioswap
 docker compose up -d --build
 ```
 
-A URL pública fica em `PUBLIC_URL` no `.env`. Neste deploy: `https://seu-dominio.com`.
+A URL pública fica em `PUBLIC_URL` no `.env` (ex.: `https://seu-dominio.com`).
 
 O container responde na rede `proxy` pelo nome/alias `audioswap` (porta `7004`).
 
 ### Imagem pública (GHCR)
 
-A imagem é publicada automaticamente pelo GitHub Actions:
+A imagem é publicada automaticamente pelo GitHub Actions para `linux/amd64` e `linux/arm64`:
 
 ```bash
 docker pull ghcr.io/viniciusss100/audioswap:latest
@@ -137,9 +138,9 @@ No `docker-compose.yml`, a imagem publicada é `ghcr.io/${GHCR_OWNER:-viniciusss
 
 | Variável | Padrão | Descrição |
 | --- | --- | --- |
-| `PORT` | `7000` | Porta HTTP do servidor |
+| `PORT` | `7004` | Porta HTTP do servidor |
 | `HOST` | `0.0.0.0` | Endereço de bind |
-| `PUBLIC_URL` | `http://localhost:7000` | URL pública usada no manifesto e playlists HLS (aqui: `https://seu-dominio.com`) |
+| `PUBLIC_URL` | `http://localhost:7004` | URL pública usada no manifesto e playlists HLS |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `FFMPEG_PATH` | `ffmpeg` | Caminho do binário `ffmpeg` |
 | `FFPROBE_PATH` | `ffprobe` | Caminho do binário `ffprobe` |
@@ -153,7 +154,7 @@ No `docker-compose.yml`, a imagem publicada é `ghcr.io/${GHCR_OWNER:-viniciusss
 ## Como Configurar e Testar
 
 1. **Interface Web (`/configure`):**
-   Acesse `http://localhost:7000/configure`, cole `videoUrl` e `audioUrl`, escolha o modo de áudio (`replace` ou `add`), formato (`fmp4`, `mkv`, `ts`) e opcionalmente um offset de sincronização (`audioOffsetMs`).
+   Acesse `http://localhost:7004/configure`, cole `videoUrl` e `audioUrl`, escolha o modo de áudio (`replace` ou `add`), formato (`fmp4`, `mkv`, `ts`) e opcionalmente um offset de sincronização (`audioOffsetMs`).
    - Clique em **Instalar no Stremio** ou copie a URL do `/manifest.json` gerado para colar no **Stremio** ou **Nuvio**.
 
 2. **Uso Direto via Query Params:**
@@ -164,8 +165,8 @@ No `docker-compose.yml`, a imagem publicada é `ghcr.io/${GHCR_OWNER:-viniciusss
 
 3. **Teste rápido com `ffplay` / `curl`:**
 ```bash
-curl -I "http://localhost:7000/remux?videoUrl=https://...&audioUrl=https://..."
-ffplay "http://localhost:7000/remux?videoUrl=https://...&audioUrl=https://..."
+curl -I "http://localhost:7004/remux?videoUrl=https://...&audioUrl=https://..."
+ffplay "http://localhost:7004/remux?videoUrl=https://...&audioUrl=https://..."
 ```
 
 ## Testes Automatizados

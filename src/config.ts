@@ -48,7 +48,7 @@ function parseAudioMode(value: string | undefined): AudioMode {
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
-  const port = parsePositiveInt(env.PORT, 7000);
+  const port = parsePositiveInt(env.PORT, 7004);
   const host = env.HOST || '0.0.0.0';
   const publicUrl = (env.PUBLIC_URL || `http://localhost:${port}`).replace(/\/+$/, '');
 

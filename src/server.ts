@@ -127,7 +127,7 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
       res.status(400).json({
         ok: false,
         error: 'URL inválida. Use http:// ou https://.',
-        hint: 'Ex.: http://host.docker.internal:7003/manifest.json',
+        hint: 'Ex.: http://host.docker.internal:PORTA/manifest.json',
       });
       return;
     }
