@@ -1,4 +1,5 @@
 # audioswap — Stremio / Nuvio Audio Swap & Remux
+[![ci](https://github.com/viniciusss100/audioswap/actions/workflows/ci.yml/badge.svg)](https://github.com/viniciusss100/audioswap/actions/workflows/ci.yml)
 
 [![ghcr](https://img.shields.io/badge/ghcr.io-viniciusss100%2Faudioswap-blue?logo=github)](https://github.com/viniciusss100/audioswap/pkgs/container/audioswap)
 
