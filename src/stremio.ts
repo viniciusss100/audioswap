@@ -6,7 +6,7 @@ import type { StreamPairConfig, StremioManifest, StremioStream } from './types.j
 export function buildManifest(): StremioManifest {
   return {
     id: 'community.audioswap.remux',
-    version: '1.3.2',
+    version: '1.3.3',
     name: 'audioswap',
     description:
       'Substitui ou injeta faixa de áudio combinando streams de um add-on Stremio sob demanda via HTTP Range requests e FFmpeg.',

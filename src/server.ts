@@ -63,6 +63,11 @@ function getRequestBaseUrl(req: Request, config: AppConfig): string {
   return config.publicUrl;
 }
 
+/** Media URLs can use a direct domain (NPM) while the UI/manifest stays on another. */
+function getStreamBaseUrl(req: Request, config: AppConfig): string {
+  return config.streamBaseUrl || getRequestBaseUrl(req, config);
+}
+
 function localAddonHint(rawError: string, code = ''): string {
   const message = `${rawError} ${code}`.toLowerCase();
   if (message.includes('enotfound') || message.includes('getaddrinfo')) {
@@ -264,7 +269,7 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
 
   // Stremio Stream Resource
   app.get(['/stream/:type/:id.json', '/:config/stream/:type/:id.json'], async (req: Request, res: Response) => {
-    const baseUrl = getRequestBaseUrl(req, config);
+    const baseUrl = getStreamBaseUrl(req, config);
     const type = String(req.params.type || 'movie');
     const id = String(req.params.id || '');
     const pairs: StreamPairConfig[] = [];
@@ -375,7 +380,7 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
       res.status(400).json({ error: 'Invalid HLS stream token' });
       return;
     }
-    await handleHlsPlaylist(req, res, token, pair, getRequestBaseUrl(req, config), config, logger);
+    await handleHlsPlaylist(req, res, token, pair, getStreamBaseUrl(req, config), config, logger);
   });
 
   app.get('/hls/:token/seg/:index.ts', (req: Request, res: Response) => {

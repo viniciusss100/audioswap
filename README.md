@@ -38,7 +38,7 @@ Cada par gera duas entradas, com nome curto e detalhes em até 3 linhas:
 Quando o add-on busca os streams no add-on de origem, ele monta os pares por pontuação:
 
 - **Sincronia primeiro:** a fonte de áudio precisa ser o mesmo corte/edição do vídeo. Quando o add-on de origem informa a duração (`⏱️`), o add-on compara as durações e descarta fontes com diferença grande (ex.: 75s a mais). Sem duração, usa resolução, fonte (ATV/AMZN/BluRay) e grupo de release como proxy.
-- **Grupos brasileiros:** os grupos do perfil Nuvio **BR Best Quality** (regras Sterzeck) são tratados como fonte de áudio. Eles não são escolhidos como vídeo quando existe um vídeo de outro grupo, e recebem prioridade como segunda fonte. A lista fica em `src/brazilianGroups.ts`.
+- **Grupos brasileiros:** os grupos do perfil Nuvio **BR Best Quality** (regras Sterzeck) são tratados como fonte de áudio. Eles não são escolhidos como vídeo quando existe um vídeo de outro grupo. Como áudio, ganham prioridade quando o corte é compatível e o tamanho é próximo; se existir um arquivo **menor com duração/edição compatível**, ele vence o grupo BR. A lista fica em `src/brazilianGroups.ts`.
 - **Vídeo:** resolução (2160p > 1080p > 720p), fonte (REMUX > BluRay > WEB-DL > WEBRip), HDR e tamanho maior.
 - **Áudio:** depois da sincronia, exige uma marca de dublagem/dual/idioma (ou uma das palavras-chave configuradas) e prefere **1080p/720p com arquivo menor**, porque só a faixa de áudio é usada.
 - **Combinação:** os pares são ordenados pela soma das notas, com no máximo **2 pares por fonte** para variar. O padrão é **3 pares** (6 entradas no Stremio/Nuvio: 3× fMP4 + 3× HLS).
@@ -69,6 +69,29 @@ curl "http://localhost:7004/api/test-addon?manifestUrl=http://aiostreams:3054/ma
 ```
 
 **Vantagens do link local:** menor latência para buscar a lista de streams, não depende de DNS/Cloudflare/porta pública, e o token do add-on não sai da rede. **Limitações:** os links de mídia retornados pelo add-on continuam sendo os do debrid/CDN (HTTPS remoto) — o tráfego pesado não fica local; e o container não enxerga `127.0.0.1`/`localhost` do host (use o nome do container ou o IP da LAN).
+
+## Desempenho (buffering, NPM e Cloudflare)
+
+Para vídeo 4K, o caminho da mídia importa mais que o caminho do manifesto:
+
+- **Use um domínio direto no NPM para as URLs de mídia.** Cloudflare Tunnel adiciona latência e reduz a vazão; o NPM direto entrega o mesmo stream mais rápido.
+- `PUBLIC_URL` pode continuar sendo o domínio público/Cloudflare (UI e manifesto), e `STREAM_BASE_URL` aponta para o domínio direto do NPM. As URLs de `/remux` e `/hls` usam `STREAM_BASE_URL`; o manifesto e o `/configure` continuam em `PUBLIC_URL`.
+- No proxy host do NPM, mantenha buffering desligado:
+  ```nginx
+  proxy_buffering off;
+  proxy_request_buffering off;
+  proxy_cache off;
+  proxy_max_temp_file_size 0;
+  gzip off;
+  tcp_nodelay on;
+  ```
+- Para 4K, aumente o buffer por sessão e o tempo de inatividade:
+  ```env
+  BUFFER_MAX_BYTES=67108864   # 64 MB por sessão
+  SESSION_IDLE_MS=120000      # 2 min
+  UPSTREAM_TIMEOUT_MS=30000   # debrid lento
+  ```
+  Com 16 MB, a janela deslizante pode descartar o byte 0 e forçar o `ffmpeg` a reiniciar em um seek.
 
 ## Opções de saída: fMP4 (progressivo) x HLS x MKV x MPEG-TS
 
@@ -142,13 +165,14 @@ No `docker-compose.yml`, a imagem publicada é `ghcr.io/${GHCR_OWNER:-viniciusss
 | --- | --- | --- |
 | `PORT` | `7004` | Porta HTTP do servidor |
 | `HOST` | `0.0.0.0` | Endereço de bind |
-| `PUBLIC_URL` | `http://localhost:7004` | URL pública usada no manifesto e playlists HLS |
+| `PUBLIC_URL` | `http://localhost:7004` | URL pública usada no manifesto e no `/configure` |
+| `STREAM_BASE_URL` | _(vazio)_ | URL direta usada nas URLs de mídia (`/remux`, `/hls`). Se vazio, usa `PUBLIC_URL`. Use o domínio do NPM para evitar o buffering do Cloudflare Tunnel. |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `FFMPEG_PATH` | `ffmpeg` | Caminho do binário `ffmpeg` |
 | `FFPROBE_PATH` | `ffprobe` | Caminho do binário `ffprobe` |
-| `UPSTREAM_TIMEOUT_MS` | `15000` | Timeout de rede para URLs de origem (ms) |
-| `SESSION_IDLE_MS` | `30000` | Tempo de inatividade antes de encerrar sessão Range |
-| `BUFFER_MAX_BYTES` | `16777216` | Tamanho máximo da janela em RAM por sessão (16 MB) |
+| `UPSTREAM_TIMEOUT_MS` | `15000` | Timeout de rede para URLs de origem (ms). Para debrid lento, use `30000`. |
+| `SESSION_IDLE_MS` | `30000` | Tempo de inatividade antes de encerrar sessão Range. Para 4K, use `120000`. |
+| `BUFFER_MAX_BYTES` | `16777216` | Tamanho máximo da janela em RAM por sessão (16 MB). Para 4K, use `67108864` (64 MB). |
 | `HLS_SEGMENT_DURATION` | `6` | Duração de cada segmento HLS em segundos |
 | `DEFAULT_FORMAT` | `fmp4` | Contêiner padrão: `fmp4`, `mkv` ou `ts` |
 | `DEFAULT_AUDIO_MODE` | `replace` | `replace`, `add` ou `add-keep-original` |

@@ -6,6 +6,8 @@ export interface AppConfig {
   port: number;
   host: string;
   publicUrl: string;
+  /** Optional direct URL for media endpoints (remux/HLS), e.g. an NPM domain. */
+  streamBaseUrl?: string;
   logLevel: LogLevel;
   ffmpegPath: string;
   ffprobePath: string;
@@ -51,11 +53,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const port = parsePositiveInt(env.PORT, 7004);
   const host = env.HOST || '0.0.0.0';
   const publicUrl = (env.PUBLIC_URL || `http://localhost:${port}`).replace(/\/+$/, '');
+  const streamBaseUrl = (env.STREAM_BASE_URL || '').replace(/\/+$/, '') || undefined;
 
   return {
     port,
     host,
     publicUrl,
+    streamBaseUrl,
     logLevel: parseLogLevel(env.LOG_LEVEL),
     ffmpegPath: env.FFMPEG_PATH || 'ffmpeg',
     ffprobePath: env.FFPROBE_PATH || 'ffprobe',

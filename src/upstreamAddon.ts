@@ -261,11 +261,7 @@ export function syncAffinity(video: ReleaseMeta, audio: ReleaseMeta): number {
     const diff = Math.abs(video.durationSeconds - audio.durationSeconds);
     const tolerance = video.durationPrecise && audio.durationPrecise ? 2 : 35;
     if (diff <= tolerance) {
-      return (
-        100 +
-        (video.releaseGroup && video.releaseGroup === audio.releaseGroup ? 20 : 0) +
-        (video.sourceLabel && video.sourceLabel === audio.sourceLabel ? 10 : 0)
-      );
+      return 100 + (video.releaseGroup && video.releaseGroup === audio.releaseGroup ? 5 : 0);
     }
     if (diff <= tolerance + 10) return 30;
     if (diff > 60) return -200;
@@ -335,8 +331,7 @@ export function scoreUpstreamStream(
     Math.min(4, keywordHits) * 15 +
     audioResolutionBonus +
     sourceRank * 0.5 -
-    Math.min(sizeGb, 60) * 1.0 +
-    (isBrazilianGroup ? 300 : 0);
+    Math.min(sizeGb, 60) * 1.0;
 
   return {
     filename: meta.filename,
@@ -461,14 +456,28 @@ export function autoPairStreams(
   const nonBrazilianVideos = rankedPrimary.filter((item) => !item.score.isBrazilianGroup);
   const videoCandidates = (nonBrazilianVideos.length > 0 ? nonBrazilianVideos : rankedPrimary).slice(0, 3);
 
+  const mergeAudioPool = (pool: RankedStream[], nonBrLimit: number, brLimit: number): RankedStream[] => {
+    const nonBr = pool.filter((item) => !item.score.isBrazilianGroup).slice(0, nonBrLimit);
+    const br = pool.filter((item) => item.score.isBrazilianGroup).slice(0, brLimit);
+    const seen = new Set<string>();
+    const merged: RankedStream[] = [];
+    for (const item of [...nonBr, ...br]) {
+      const url = item.stream.url!;
+      if (seen.has(url)) continue;
+      seen.add(url);
+      merged.push(item);
+    }
+    return merged;
+  };
+
   let audioCandidates: RankedStream[];
   if (secondary && secondary.length > 0) {
     // A dedicated audio add-on is trusted: keep its own ranking, but size-aware.
-    audioCandidates = rankStreams(secondary, keywords, 'audio').slice(0, 6);
+    audioCandidates = mergeAudioPool(rankStreams(secondary, keywords, 'audio'), 10, 4);
   } else {
     const rankedAudio = rankStreams(primary, keywords, 'audio');
     const tagged = rankedAudio.filter((item) => item.score.hasAudioTag || item.score.keywordHits > 0);
-    audioCandidates = (tagged.length > 0 ? tagged : rankedAudio).slice(0, 8);
+    audioCandidates = mergeAudioPool(tagged.length > 0 ? tagged : rankedAudio, 14, 6);
   }
 
   const combos: Array<{ video: RankedStream; audio: RankedStream; combined: number }> = [];
@@ -483,11 +492,15 @@ export function autoPairStreams(
       if (video.score.filename === audio.score.filename && video.score.size === audio.score.size) continue;
 
       // Sync first: same duration/edition/source beats a smaller but different cut.
+      // BR groups are only a small tiebreaker when the cut matches; if no compatible
+      // cut exists, they get a larger bonus so they are still used as the audio source.
       const sync = syncAffinity(video.score.release, audio.score.release);
+      const compatible = sync >= 50;
+      const brBonus = audio.score.isBrazilianGroup ? (compatible ? 0.5 : 60) : 0;
       combos.push({
         video,
         audio,
-        combined: video.score.videoScore + sync + audio.score.audioScore * 0.25,
+        combined: video.score.videoScore + sync + brBonus + audio.score.audioScore * 0.5,
       });
     }
   }

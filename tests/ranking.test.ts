@@ -185,6 +185,23 @@ describe('Brazilian release groups', () => {
     assert.equal(pairs[0].audioUrl, brAudio.url);
   });
 
+  it('lets a smaller compatible non-BR audio win over a BR group', () => {
+    const video = stream('video-en', 'Show.S01E01.2160p.ATV.WEB-DL.H.265-NTb.mkv', 6, '⏱️ 36m');
+    const brAudio = stream('audio-br', 'Show.S01E01.2160p.ATV.WEB-DL.DUAL-BiOMA.mkv', 6, 'Dublado ⏱️ 36m');
+    const smallAudio = stream('audio-small', 'Show.S01E01.1080p.WEB-DL.DUAL.mkv', 1.8, 'Dublado ⏱️ 36m');
+
+    const pairs = autoPairStreams([video, brAudio, smallAudio], null, {
+      audioMode: 'replace',
+      format: 'fmp4',
+      audioOffsetMs: 0,
+      audioKeywords: KEYWORDS,
+    });
+
+    assert.ok(pairs.length >= 1);
+    assert.equal(pairs[0].videoUrl, video.url);
+    assert.equal(pairs[0].audioUrl, smallAudio.url);
+  });
+
   it('falls back to a BR video when there is no other video', () => {
     const brVideo = stream('br-video-1', 'Show.S01E01.2160p.WEB-DL.DUAL-BiOMA.mkv', 6, '⏱️ 36m');
     const brAudio = stream('br-audio-2', 'Show.S01E01.2160p.WEB-DL.DUAL-BRHD.mkv', 4, '⏱️ 36m');

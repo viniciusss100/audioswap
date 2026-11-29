@@ -17,6 +17,7 @@ services:
       - PORT=7004
       - HOST=0.0.0.0
       - PUBLIC_URL=${PUBLIC_URL:-http://localhost:7004}
+      - STREAM_BASE_URL=${STREAM_BASE_URL:-}
       - LOG_LEVEL=${LOG_LEVEL:-info}
       - UPSTREAM_TIMEOUT_MS=${UPSTREAM_TIMEOUT_MS:-15000}
       - SESSION_IDLE_MS=${SESSION_IDLE_MS:-30000}
