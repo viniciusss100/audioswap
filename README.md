@@ -46,6 +46,17 @@ Quando o add-on busca os streams no add-on de origem, ele monta os pares por pon
 - **Combinação:** os pares são ordenados pela soma das notas, com no máximo **2 pares por fonte** para variar. O padrão é **3 pares** (6 entradas no Stremio/Nuvio: 3× fMP4 + 3× HLS).
 - Se houver um add-on secundário só de áudio, ele é usado como fonte de áudio e o ranking de vídeo vem do add-on principal.
 - Streams sem marca de dublagem só são usados como áudio se nenhum candidato tiver a marca (ou se as palavras-chave não encontrarem nada).
+- **PT-BR x PT-PT:** o addon lê `behaviorHints.audioLanguages` e as bandeiras `🇧🇷`/`🇵🇹`. Quando as palavras-chave pedem português brasileiro, fontes PT-BR ganham prioridade e PT-PT é penalizado. Assim o áudio PT-PT do DMM não vence um dub PT-BR do add-on secundário.
+
+### Add-on secundário de áudio
+
+- Configure a URL no `/configure`, clique em **Gerar URL do Add-on** e **reinstale** o manifesto. O token antigo não passa a incluir o novo add-on.
+- O add-on secundário precisa retornar streams com `url` HTTP direta. Streams só com `infoHash`, `externalUrl` ou magnet são ignorados.
+- Para conferir se ele está configurado e quantos streams diretos retornou:
+  ```bash
+  curl "https://swap.004123.xyz/<config>/api/diagnose?type=series&id=tt18224594:1:8"
+  ```
+  A resposta mostra `upstream`, `audioAddon` (`configured`, `host`, `directStreams`) e os pares gerados.
 
 ## Add-ons locais (LAN / Docker)
 
@@ -89,6 +100,7 @@ Para vídeo 4K, o caminho e o buffer da mídia importam mais que o caminho do ma
   ```
 - **Cache de segmentos HLS:** segmentos gerados ficam em RAM (`HLS_SEGMENT_CACHE_BYTES`, 256 MB / 10 min). Se o player repetir o mesmo segmento após um stall ou seek, ele é servido na hora, sem reiniciar o `ffmpeg`.
 - **Fallback 1080p:** quando os melhores vídeos são 4K, a lista inclui uma opção 1080p/720p mais leve para conexões que não sustentam o bitrate 4K.
+- **Fontes DMM/TorBox 4K:** alguns links demoram 10s+ para o primeiro segmento HLS. Se o player abortar, o addon continua gerando e cacheia o segmento; o retry fica instantâneo. Para evitar a espera inicial, use a opção 1080p.
 - **Buffers recomendados para 4K:**
   ```env
   BUFFER_MAX_BYTES=67108864   # 64 MB por sessão
@@ -193,6 +205,7 @@ No `docker-compose.yml`, a imagem publicada é `ghcr.io/${GHCR_OWNER:-viniciusss
    - Stream Stremio: `GET /stream/movie/tt0000000.json?videoUrl=...&audioUrl=...&audioMode=replace&format=fmp4`
    - Remux direto: `GET /remux?videoUrl=...&audioUrl=...&audioMode=replace&format=fmp4`
    - Diagnóstico das fontes (sem download completo): `GET /probe?videoUrl=...&audioUrl=...`
+   - Diagnóstico do add-on primário + secundário e dos pares: `GET /<config>/api/diagnose?type=series&id=tt18224594:1:8`
    - Teste de conectividade com o add-on de origem: `GET /api/test-addon?manifestUrl=...`
 
 3. **Teste rápido com `ffplay` / `curl`:**

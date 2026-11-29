@@ -58,6 +58,17 @@ describe('stream ranking', () => {
     assert.ok(smallDub.audioScore > bigDub.audioScore);
   });
 
+  it('prefers Brazilian Portuguese over Portugal Portuguese', () => {
+    const br = scoreUpstreamStream(
+      stream('a-br', 'Show.S01E08.1080p.WEB-DL.DUAL.mkv', 2, 'Dublado 🇧🇷'),
+      KEYWORDS
+    );
+    const ptStream = stream('a-pt', 'Show.S01E08.2160p.WEB-DL.mkv', 8, 'DD+ 5.1 • 🇵🇹 🇬🇧');
+    ptStream.behaviorHints!.audioLanguages = ['por', 'eng'];
+    const pt = scoreUpstreamStream(ptStream, KEYWORDS);
+    assert.ok(br.audioScore > pt.audioScore);
+  });
+
   it('never pairs a stream with itself', () => {
     const only = stream('only', 'Movie.1999.2160p.REMUX.mkv', 20, 'Dublado');
     const pairs = autoPairStreams([only], null, {

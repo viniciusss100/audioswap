@@ -69,6 +69,15 @@ function getStreamBaseUrl(req: Request, config: AppConfig): string {
   return config.streamBaseUrl || getRequestBaseUrl(req, config);
 }
 
+function hostOf(rawUrl: string | undefined): string | null {
+  if (!rawUrl) return null;
+  try {
+    return new URL(rawUrl).host;
+  } catch {
+    return null;
+  }
+}
+
 function localAddonHint(rawError: string, code = ''): string {
   const message = `${rawError} ${code}`.toLowerCase();
   if (message.includes('enotfound') || message.includes('getaddrinfo')) {
@@ -208,6 +217,60 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
     }
   });
 
+  // API: Diagnose primary/secondary add-on streams and generated pairs
+  app.get(['/:config/api/diagnose', '/api/diagnose'], async (req: Request, res: Response) => {
+    const type = typeof req.query.type === 'string' ? req.query.type : 'movie';
+    const id = typeof req.query.id === 'string' ? req.query.id.trim() : '';
+    if (!id) {
+      res.status(400).json({ error: 'Informe ?type=movie|series&id=tt...' });
+      return;
+    }
+
+    const decodedConfig =
+      typeof req.params.config === 'string'
+        ? decodeAddonConfig(req.params.config, {
+            audioMode: config.defaultAudioMode,
+            format: config.defaultFormat,
+          })
+        : null;
+    const upstreamUrl = decodedConfig?.upstreamManifestUrl || config.upstreamManifestUrl;
+    const secondaryUrl = decodedConfig?.audioAddonManifestUrl;
+
+    const [primary, secondary] = await Promise.all([
+      upstreamUrl ? fetchUpstreamStreams(upstreamUrl, type, id, config, logger) : Promise.resolve([]),
+      secondaryUrl ? fetchUpstreamStreams(secondaryUrl, type, id, config, logger) : Promise.resolve(null),
+    ]);
+
+    const pairs = autoPairStreams(primary, secondary, {
+      audioMode: decodedConfig?.defaultAudioMode || config.defaultAudioMode,
+      format: decodedConfig?.defaultFormat || config.defaultFormat,
+      audioOffsetMs: decodedConfig?.defaultAudioOffsetMs || 0,
+      audioKeywords: decodedConfig?.audioKeywords,
+      contentId: id,
+    });
+
+    res.json({
+      type,
+      id,
+      upstream: {
+        configured: Boolean(upstreamUrl),
+        host: hostOf(upstreamUrl),
+        directStreams: primary.length,
+      },
+      audioAddon: {
+        configured: Boolean(secondaryUrl),
+        host: hostOf(secondaryUrl),
+        directStreams: secondary?.length ?? 0,
+      },
+      keywords: decodedConfig?.audioKeywords || null,
+      pairs: pairs.map((pair) => ({
+        video: pair.videoFilename,
+        audio: pair.audioFilename,
+        audioSize: pair.audioSize,
+      })),
+    });
+  });
+
   // API: Search streams from an upstream Stremio add-on (e.g. AIOStreams)
   app.get('/api/upstream-streams', async (req: Request, res: Response) => {
     const manifestUrl = typeof req.query.manifestUrl === 'string' ? req.query.manifestUrl : '';
@@ -310,6 +373,15 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
         audioOffsetMs: decodedConfig?.defaultAudioOffsetMs || 0,
         audioKeywords: decodedConfig?.audioKeywords,
         contentId: id,
+      });
+      logger.info('Upstream streams fetched', {
+        type,
+        id,
+        primaryHost: hostOf(upstreamUrl),
+        secondaryHost: hostOf(decodedConfig?.audioAddonManifestUrl),
+        primaryCount: primaryStreams.length,
+        secondaryCount: secondaryAudioStreams?.length ?? 0,
+        autoPairs: autoPaired.length,
       });
       pairs.push(...autoPaired);
     }

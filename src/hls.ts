@@ -97,23 +97,34 @@ export function handleHlsSegment(
 
   const managed = spawnManagedFfmpeg(args, config, logger.child({ hlsSegment: segmentIndex }));
   let headersSent = false;
-  let closed = false;
-  let responseCompleted = false;
+  let clientClosed = false;
+  let generationCompleted = false;
   let cacheable = true;
   let cachedBytes = 0;
   const chunks: Buffer[] = [];
+  let detachTimer: NodeJS.Timeout | null = null;
 
-  const cleanup = (reason: string) => {
-    if (closed) return;
-    closed = true;
-    managed.kill(reason);
+  // If the player gives up waiting, let FFmpeg finish the segment in the
+  // background and cache it. The next retry becomes a cache hit instead of
+  // starting another FFmpeg and repeating the same timeout loop.
+  const onClientClose = () => {
+    if (clientClosed) return;
+    clientClosed = true;
+    if (!generationCompleted && !detachTimer) {
+      detachTimer = setTimeout(() => {
+        if (!generationCompleted) {
+          managed.kill('HLS client closed; segment generation timed out');
+        }
+      }, 45_000);
+      detachTimer.unref();
+    }
   };
 
-  req.on('close', () => cleanup('HLS client disconnected'));
-  res.on('close', () => cleanup('HLS response closed'));
+  req.on('close', onClientClose);
+  res.on('close', onClientClose);
 
   managed.process.stdout.on('data', (chunk: Buffer) => {
-    if (closed) return;
+    if (generationCompleted) return;
     if (cacheable) {
       if (cachedBytes + chunk.length <= config.hlsSegmentCacheBytes) {
         chunks.push(chunk);
@@ -124,6 +135,7 @@ export function handleHlsSegment(
         cachedBytes = 0;
       }
     }
+    if (clientClosed || res.writableEnded) return;
     if (!headersSent) {
       headersSent = true;
       res.status(200).set({
@@ -137,30 +149,38 @@ export function handleHlsSegment(
     if (!ok) {
       managed.process.stdout.pause();
       res.once('drain', () => {
-        if (!closed) managed.process.stdout.resume();
+        if (!clientClosed) managed.process.stdout.resume();
       });
     }
   });
 
   managed.process.stdout.on('end', () => {
-    if (!closed && !res.writableEnded) {
+    generationCompleted = true;
+    if (detachTimer) {
+      clearTimeout(detachTimer);
+      detachTimer = null;
+    }
+    if (!clientClosed && !res.writableEnded) {
       if (!headersSent) {
         res.status(502).json({
           error: 'Empty HLS segment from ffmpeg',
           detail: managed.getRecentStderr(),
         });
       } else {
-        responseCompleted = true;
         res.end();
       }
     }
   });
 
   managed.process.on('close', (code) => {
-    if (code === 0 && responseCompleted && cacheable && chunks.length > 0) {
+    if (detachTimer) {
+      clearTimeout(detachTimer);
+      detachTimer = null;
+    }
+    if (code === 0 && generationCompleted && cacheable && chunks.length > 0) {
       segmentCache.set(cacheKey, Buffer.concat(chunks, cachedBytes));
     }
-    if (code !== 0 && !closed && !headersSent && !res.headersSent) {
+    if (code !== 0 && !clientClosed && !headersSent && !res.headersSent) {
       res.status(502).json({
         error: 'HLS segment remux failed',
         detail: managed.getRecentStderr(),

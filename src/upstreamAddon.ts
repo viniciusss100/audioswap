@@ -23,6 +23,7 @@ export interface UpstreamStremioStream {
     filename?: string;
     videoSize?: number;
     videoHash?: string;
+    audioLanguages?: string[];
     proxyHeaders?: {
       request?: Record<string, string>;
     };
@@ -159,9 +160,17 @@ export function extractStreamMetadata(s: UpstreamStremioStream): { filename: str
 
 const AUDIO_TAG_RE =
   /\b(dub|dublado|dubbed|dual|duplo|pt[- ]?br|ptbr|portugues|português|nacional|latam|latino|espanol|espanhol)\b/i;
+const BRAZIL_AUDIO_RE = /🇧🇷|pt[- ]?br|ptbr|dublado|nacional|brasil|brazil/i;
+const PORTUGAL_AUDIO_RE = /🇵🇹|pt[- ]?pt|ptpt/i;
 
 function streamText(stream: UpstreamStremioStream): string {
-  return [stream.name, stream.title, stream.description, stream.behaviorHints?.filename]
+  return [
+    stream.name,
+    stream.title,
+    stream.description,
+    stream.behaviorHints?.filename,
+    ...(stream.behaviorHints?.audioLanguages || []),
+  ]
     .filter((value): value is string => typeof value === 'string' && value.length > 0)
     .join(' ')
     .toLowerCase();
@@ -315,8 +324,16 @@ export function scoreUpstreamStream(
   const resolutionRank = resolutionScore(text);
   const sourceRank = sourceScore(text);
   const hdrRank = hdrScore(text);
-  const hasAudioTag = AUDIO_TAG_RE.test(text);
+  const brazilianAudio = BRAZIL_AUDIO_RE.test(text);
+  const portugalAudio = PORTUGAL_AUDIO_RE.test(text);
+  const hasAudioTag = AUDIO_TAG_RE.test(text) || brazilianAudio || portugalAudio;
   const keywordHits = keywords.filter((keyword) => text.includes(keyword.toLowerCase())).length;
+  const prefersBrazilian = keywords.some((keyword) =>
+    /pt[- ]?br|ptbr|dublado|nacional|brasil|brazil/i.test(keyword)
+  );
+  const languageScore = prefersBrazilian
+    ? (brazilianAudio ? 60 : 0) + (portugalAudio ? -120 : 0)
+    : 0;
   const release = buildReleaseMeta(text, resolutionRank);
   const isBrazilianGroup = isBrazilianReleaseGroup(release.releaseGroup);
 
@@ -331,7 +348,8 @@ export function scoreUpstreamStream(
     Math.min(4, keywordHits) * 15 +
     audioResolutionBonus +
     sourceRank * 0.5 -
-    Math.min(sizeGb, 60) * 1.0;
+    Math.min(sizeGb, 60) * 1.0 +
+    languageScore;
 
   return {
     filename: meta.filename,
