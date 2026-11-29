@@ -37,8 +37,9 @@ Cada par gera duas entradas, com nome curto e detalhes em até 3 linhas:
 
 Quando o add-on busca os streams no add-on de origem, ele monta os pares por pontuação:
 
+- **Sincronia primeiro:** a fonte de áudio precisa ser o mesmo corte/edição do vídeo. Quando o add-on de origem informa a duração (`⏱️`), o add-on compara as durações e descarta fontes com diferença grande (ex.: 75s a mais). Sem duração, usa resolução, fonte (ATV/AMZN/BluRay) e grupo de release como proxy.
 - **Vídeo:** resolução (2160p > 1080p > 720p), fonte (REMUX > BluRay > WEB-DL > WEBRip), HDR e tamanho maior.
-- **Áudio:** exige uma marca de dublagem/dual/idioma (ou uma das palavras-chave configuradas) e prefere **1080p/720p com arquivo menor**, porque só a faixa de áudio é usada. Um dub de 2–4 GB vence um remux 4K de 60 GB.
+- **Áudio:** depois da sincronia, exige uma marca de dublagem/dual/idioma (ou uma das palavras-chave configuradas) e prefere **1080p/720p com arquivo menor**, porque só a faixa de áudio é usada.
 - **Combinação:** os pares são ordenados pela soma das notas, com no máximo **2 pares por fonte** para variar. O padrão é **3 pares** (6 entradas no Stremio/Nuvio: 3× fMP4 + 3× HLS).
 - Se houver um add-on secundário só de áudio, ele é usado como fonte de áudio e o ranking de vídeo vem do add-on principal.
 - Streams sem marca de dublagem só são usados como áudio se nenhum candidato tiver a marca (ou se as palavras-chave não encontrarem nada).

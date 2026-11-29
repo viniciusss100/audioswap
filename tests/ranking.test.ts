@@ -5,6 +5,8 @@ import {
   matchesRequestedEpisode,
   parseEpisodeId,
   scoreUpstreamStream,
+  syncAffinity,
+  type ReleaseMeta,
   type UpstreamStremioStream,
 } from '../src/upstreamAddon.js';
 
@@ -67,10 +69,10 @@ describe('stream ranking', () => {
   });
 
   it('picks the small dub as the audio source of the best video', () => {
-    const video = stream('video', 'Movie.1999.2160p.BluRay.REMUX.HEVC.mkv', 60);
-    const smallDub = stream('dub-1080', 'Movie.1999.1080p.WEB-DL.DUAL.PT-BR.mkv', 3, 'Dublado');
-    const bigDub = stream('dub-2160', 'Movie.1999.2160p.REMUX.DUAL.PT-BR.mkv', 55, 'Dublado');
-    const other = stream('other', 'Movie.1999.720p.WEBRip.DUBLADO.mkv', 2, 'Dublado');
+    const video = stream('video', 'Movie.1999.2160p.BluRay.REMUX.HEVC.mkv', 60, '⏱️ 45m');
+    const smallDub = stream('dub-1080', 'Movie.1999.1080p.WEB-DL.DUAL.PT-BR.mkv', 3, 'Dublado ⏱️ 45m');
+    const bigDub = stream('dub-2160', 'Movie.1999.2160p.REMUX.DUAL.PT-BR.mkv', 55, 'Dublado ⏱️ 45m');
+    const other = stream('other', 'Movie.1999.720p.WEBRip.DUBLADO.mkv', 2, 'Dublado ⏱️ 45m');
 
     const pairs = autoPairStreams([video, smallDub, bigDub, other], null, {
       audioMode: 'replace',
@@ -80,9 +82,42 @@ describe('stream ranking', () => {
     });
 
     assert.ok(pairs.length >= 1);
-    assert.equal(pairs[0].videoUrl, video.url);
-    assert.ok(pairs[0].audioUrl === smallDub.url || pairs[0].audioUrl === other.url);
+    const videoPair = pairs.find((pair) => pair.videoUrl === video.url);
+    assert.ok(videoPair);
+    assert.ok(videoPair.audioUrl === smallDub.url || videoPair.audioUrl === other.url);
     assert.ok(!pairs.some((pair) => pair.videoUrl === pair.audioUrl));
+  });
+
+  it('prefers the same runtime over a smaller different cut', () => {
+    const video = stream(
+      'video-2160',
+      'Show.S01E01.2160p.ATV.WEB-DL.DDP5.1.DV.HDR.H.265-NTb.mkv',
+      6,
+      '⏱️ 36m'
+    );
+    const smallWrongCut = stream(
+      'dub-1080-wrong-cut',
+      'Show.S01E01.1080p.WEB-DL.x264.DUAL.mkv',
+      1.8,
+      'Dublado ⏱️ 37m:15s'
+    );
+    const bigSameCut = stream(
+      'dub-2160-same-cut',
+      'Show.S01E01.2160p.ATV.WEB-DL.DDP5.1.DUAL-BiOMA.mkv',
+      6,
+      'Dublado ⏱️ 36m'
+    );
+
+    const pairs = autoPairStreams([video, smallWrongCut, bigSameCut], null, {
+      audioMode: 'replace',
+      format: 'fmp4',
+      audioOffsetMs: 0,
+      audioKeywords: KEYWORDS,
+    });
+
+    assert.ok(pairs.length >= 1);
+    assert.equal(pairs[0].videoUrl, video.url);
+    assert.equal(pairs[0].audioUrl, bigSameCut.url);
   });
 
   it('keeps the pair list short (default 3) even with many candidates', () => {
@@ -120,6 +155,47 @@ describe('stream ranking', () => {
     assert.equal(pairs[0].videoUrl, videos[0].url);
     assert.ok(audios.some((audio) => audio.url === pairs[0].audioUrl));
     assert.equal(pairs[0].audioOffsetMs, 250);
+  });
+});
+
+describe('sync affinity', () => {
+  const base = (over: Partial<ReleaseMeta>): ReleaseMeta => ({
+    resolutionRank: 5,
+    sourceLabel: 'atv',
+    releaseGroup: 'bioma',
+    durationSeconds: 2160,
+    durationPrecise: false,
+    edition: '',
+    ...over,
+  });
+
+  it('rewards the same runtime and punishes a 75s different cut', () => {
+    const video = base({});
+    assert.ok(syncAffinity(video, base({})) >= 100);
+    assert.ok(
+      syncAffinity(
+        video,
+        base({
+          resolutionRank: 3,
+          sourceLabel: 'webdl',
+          releaseGroup: '',
+          durationSeconds: 2235,
+          durationPrecise: true,
+        })
+      ) < 0
+    );
+  });
+
+  it('falls back to resolution/source when the duration is unknown', () => {
+    const video = base({ durationSeconds: 0 });
+    const sameResolution = base({ durationSeconds: 0, releaseGroup: 'other' });
+    const lowerResolution = base({
+      durationSeconds: 0,
+      resolutionRank: 3,
+      sourceLabel: 'webdl',
+      releaseGroup: '',
+    });
+    assert.ok(syncAffinity(video, sameResolution) > syncAffinity(video, lowerResolution));
   });
 });
 

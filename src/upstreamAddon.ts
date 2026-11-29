@@ -191,6 +191,88 @@ function hdrScore(text: string): number {
   return 0;
 }
 
+export interface ReleaseMeta {
+  resolutionRank: number;
+  sourceLabel: string;
+  releaseGroup: string;
+  durationSeconds: number;
+  durationPrecise: boolean;
+  edition: string;
+}
+
+function parseDurationInfo(text: string): { seconds: number; precise: boolean } {
+  const match = /(?:(\d+)h)?\s*(\d+)m(?:\s*:?\s*(\d+)s)?/.exec(text);
+  if (!match) return { seconds: 0, precise: false };
+  const hours = Number.parseInt(match[1] || '0', 10);
+  const minutes = Number.parseInt(match[2] || '0', 10);
+  const seconds = match[3] !== undefined ? Number.parseInt(match[3], 10) : 0;
+  return { seconds: hours * 3600 + minutes * 60 + seconds, precise: match[3] !== undefined };
+}
+
+function releaseSourceLabel(text: string): string {
+  if (/\batv\b|apple tv/.test(text)) return 'atv';
+  if (/\bamzn\b|amazon|prime video/.test(text)) return 'amzn';
+  if (/\bnf\b|netflix/.test(text)) return 'nf';
+  if (/\bdsnp\b|disney/.test(text)) return 'dsnp';
+  if (/\bbluray\b|\bblu-ray\b|\bbdremux\b|\bremux\b/.test(text)) return 'bluray';
+  if (/\bweb-dl\b|\bwebdl\b/.test(text)) return 'webdl';
+  if (/\bhdtv\b/.test(text)) return 'hdtv';
+  return '';
+}
+
+function releaseGroupFromText(text: string): string {
+  const tag = /🏷️\s*([a-z0-9._-]+)/i.exec(text);
+  if (tag) return tag[1].toLowerCase().replace(/[^a-z0-9]/g, '');
+  const suffix = /-([a-z0-9]+)\.(?:mkv|mp4|avi|mov|ts|m2ts)$/i.exec(text);
+  return suffix ? suffix[1].toLowerCase() : '';
+}
+
+function releaseEdition(text: string): string {
+  const match = /\b(extended|unrated|director'?s cut|remastered|proper|repack)\b/i.exec(text);
+  return match ? match[1].toLowerCase().replace(/[^a-z]/g, '') : '';
+}
+
+function buildReleaseMeta(text: string, resolutionRank: number): ReleaseMeta {
+  const duration = parseDurationInfo(text);
+  return {
+    resolutionRank,
+    sourceLabel: releaseSourceLabel(text),
+    releaseGroup: releaseGroupFromText(text),
+    durationSeconds: duration.seconds,
+    durationPrecise: duration.precise,
+    edition: releaseEdition(text),
+  };
+}
+
+/**
+ * Scores how likely the audio source is the same cut/edition as the video.
+ * Duration is the strongest signal; when one side is unknown, resolution,
+ * source (ATV/AMZN/BluRay) and release group are used as a proxy.
+ */
+export function syncAffinity(video: ReleaseMeta, audio: ReleaseMeta): number {
+  if (video.durationSeconds > 0 && audio.durationSeconds > 0) {
+    const diff = Math.abs(video.durationSeconds - audio.durationSeconds);
+    const tolerance = video.durationPrecise && audio.durationPrecise ? 2 : 35;
+    if (diff <= tolerance) {
+      return (
+        100 +
+        (video.releaseGroup && video.releaseGroup === audio.releaseGroup ? 20 : 0) +
+        (video.sourceLabel && video.sourceLabel === audio.sourceLabel ? 10 : 0)
+      );
+    }
+    if (diff <= tolerance + 10) return 30;
+    if (diff > 60) return -200;
+    return -50;
+  }
+
+  let score = 0;
+  if (video.resolutionRank > 0 && video.resolutionRank === audio.resolutionRank) score += 40;
+  if (video.sourceLabel && video.sourceLabel === audio.sourceLabel) score += 25;
+  if (video.releaseGroup && video.releaseGroup === audio.releaseGroup) score += 30;
+  if (video.edition && video.edition === audio.edition) score += 10;
+  return score;
+}
+
 export interface StreamScore {
   filename: string;
   size?: string;
@@ -200,6 +282,7 @@ export interface StreamScore {
   sourceRank: number;
   hasAudioTag: boolean;
   keywordHits: number;
+  release: ReleaseMeta;
   /** Higher is better for the video role. */
   videoScore: number;
   /** Higher is better for the audio role: dub tag + small/1080p file. */
@@ -253,6 +336,7 @@ export function scoreUpstreamStream(
     sourceRank,
     hasAudioTag,
     keywordHits,
+    release: buildReleaseMeta(text, resolutionRank),
     videoScore,
     audioScore,
   };
@@ -364,11 +448,11 @@ export function autoPairStreams(
   let audioCandidates: RankedStream[];
   if (secondary && secondary.length > 0) {
     // A dedicated audio add-on is trusted: keep its own ranking, but size-aware.
-    audioCandidates = rankStreams(secondary, keywords, 'audio').slice(0, 3);
+    audioCandidates = rankStreams(secondary, keywords, 'audio').slice(0, 6);
   } else {
     const rankedAudio = rankStreams(primary, keywords, 'audio');
     const tagged = rankedAudio.filter((item) => item.score.hasAudioTag || item.score.keywordHits > 0);
-    audioCandidates = (tagged.length > 0 ? tagged : rankedAudio).slice(0, 4);
+    audioCandidates = (tagged.length > 0 ? tagged : rankedAudio).slice(0, 8);
   }
 
   const combos: Array<{ video: RankedStream; audio: RankedStream; combined: number }> = [];
@@ -382,10 +466,12 @@ export function autoPairStreams(
       if (videoHash && videoHash === audio.stream.behaviorHints?.videoHash) continue;
       if (video.score.filename === audio.score.filename && video.score.size === audio.score.size) continue;
 
+      // Sync first: same duration/edition/source beats a smaller but different cut.
+      const sync = syncAffinity(video.score.release, audio.score.release);
       combos.push({
         video,
         audio,
-        combined: video.score.videoScore + audio.score.audioScore * 0.9,
+        combined: video.score.videoScore + sync + audio.score.audioScore * 0.25,
       });
     }
   }
