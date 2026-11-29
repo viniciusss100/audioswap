@@ -8,6 +8,11 @@ RUN npm run build
 
 FROM node:22-alpine AS runner
 
+LABEL org.opencontainers.image.title="audioswap" \
+      org.opencontainers.image.description="Stremio/Nuvio add-on that swaps or injects an audio track on demand using HTTP Range and FFmpeg." \
+      org.opencontainers.image.source="https://github.com/viniciusss100/audioswap" \
+      org.opencontainers.image.licenses="MIT"
+
 RUN apk add --no-cache ffmpeg
 
 WORKDIR /app
