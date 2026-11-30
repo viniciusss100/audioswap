@@ -101,6 +101,7 @@ Para vídeo 4K, o caminho e o buffer da mídia importam mais que o caminho do ma
   tcp_nodelay on;
   ```
 - **Cache de segmentos HLS:** segmentos gerados ficam em RAM (`HLS_SEGMENT_CACHE_BYTES`, 256 MB / 10 min). Se o player repetir o mesmo segmento após um stall ou seek, ele é servido na hora, sem reiniciar o `ffmpeg`.
+- **Extração local de áudio:** a faixa PT-BR escolhida é extraída em background para um `.mka` em `data/audio-cache`. Enquanto extrai, os segmentos usam o áudio remoto; quando o arquivo fica pronto, passam a usar o áudio local (seek rápido e sem depender da origem de áudio a cada segmento). O cache tem TTL e limite de tamanho.
 - **Cloudflare + segmentos lentos:** o addon envia os headers do segmento imediatamente. Sem isso, o Cloudflare devolvia 502 quando o `ffmpeg` demorava >15s para o primeiro byte. Se o player desistir, a geração continua em background e o próximo retry vem do cache.
 - **Fallback 1080p:** quando os melhores vídeos são 4K, a lista inclui uma opção 1080p/720p mais leve. Se o add-on primário não tiver 1080p, ela pode vir do add-on secundário (ex.: AIOStreams), mantendo o áudio do secundário.
 - **Fontes DMM/TorBox 4K:** alguns links demoram 10s+ para o primeiro segmento HLS. Se o player abortar, o addon continua gerando e cacheia o segmento; o retry fica instantâneo. Para evitar a espera inicial, use a opção 1080p.
@@ -201,6 +202,10 @@ No `docker-compose.yml`, a imagem publicada é `ghcr.io/${GHCR_OWNER:-viniciusss
 | `ALLOW_PRIVATE_NETWORK` | `false` | Permite add-ons locais/LAN (`true` neste deploy). |
 | `MAX_ACTIVE_SESSIONS` | `16` | Limite de sessões `/remux` simultâneas. |
 | `MAX_FFMPEG_PROCESSES` | `24` | Limite de processos FFmpeg simultâneos. |
+| `AUDIO_CACHE_DIR` | `./data/audio-cache` | Onde ficam os áudios extraídos (`.mka`). |
+| `AUDIO_CACHE_MAX_BYTES` | `2147483648` | Limite total do cache de áudio (2 GB). |
+| `AUDIO_CACHE_TTL_MS` | `21600000` | TTL do áudio extraído (6 h). |
+| `MAX_AUDIO_EXTRACTIONS` | `2` | Extrações de áudio simultâneas. |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `FFMPEG_PATH` | `ffmpeg` | Caminho do binário `ffmpeg` |
 | `FFPROBE_PATH` | `ffprobe` | Caminho do binário `ffprobe` |

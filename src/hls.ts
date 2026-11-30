@@ -1,4 +1,5 @@
 import type { Request, Response } from 'express';
+import { getLocalAudioPath } from './audioExtractor.js';
 import { selectAudioTrackIndex } from './audioTrack.js';
 import type { AppConfig } from './config.js';
 import { buildFfmpegArgs, spawnManagedFfmpeg } from './ffmpeg.js';
@@ -52,8 +53,8 @@ export async function handleHlsPlaylist(
 
   lines.push('#EXT-X-ENDLIST');
 
-  // Warm the audio-track selection while the player parses the playlist.
-  void selectAudioTrackIndex(pair.audioUrl, config, logger, pair.audioHeaders);
+  // Warm both the audio-track selection and the local audio extraction.
+  void getLocalAudioPath(pair, config, logger);
 
   res.status(200).set({
     'Content-Type': 'application/vnd.apple.mpegurl',
@@ -96,6 +97,7 @@ export async function handleHlsSegment(
     logger,
     pair.audioHeaders
   );
+  const localAudioPath = await getLocalAudioPath(pair, config, logger);
 
   const args = buildFfmpegArgs({
     pair,
@@ -105,6 +107,7 @@ export async function handleHlsSegment(
     outputFormatOverride: 'ts',
     hlsTimestampOffset: startSeconds,
     audioStreamIndex,
+    localAudioPath,
   });
 
   const managed = spawnManagedFfmpeg(args, config, logger.child({ hlsSegment: segmentIndex }));

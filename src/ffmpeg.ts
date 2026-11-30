@@ -13,6 +13,8 @@ export interface BuildFfmpegArgsOptions {
   hlsTimestampOffset?: number;
   /** Absolute stream index of the selected audio track (e.g. 2 -> -map 1:2). */
   audioStreamIndex?: number;
+  /** Local extracted audio file. When present, it replaces the remote audio input. */
+  localAudioPath?: string;
 }
 
 const FFMPEG_FORMAT_WHITELIST =
@@ -42,7 +44,7 @@ function formatHeadersArg(headers?: Record<string, string>): string | null {
   return entries.map(([key, value]) => `${key}: ${value}`).join('\r\n') + '\r\n';
 }
 
-function buildInputNetworkArgs(
+export function buildInputNetworkArgs(
   url: string,
   config: AppConfig,
   headers?: Record<string, string>
@@ -74,9 +76,13 @@ function buildInputNetworkArgs(
  * directly to the target timestamp without downloading the entire file.
  */
 export function buildFfmpegArgs(options: BuildFfmpegArgsOptions): string[] {
-  const { pair, config, startSeconds, durationSeconds, outputFormatOverride, hlsTimestampOffset, audioStreamIndex } = options;
+  const { pair, config, startSeconds, durationSeconds, outputFormatOverride, hlsTimestampOffset, audioStreamIndex, localAudioPath } = options;
   const format = outputFormatOverride || pair.format;
-  const audioMap = typeof audioStreamIndex === 'number' ? `1:${audioStreamIndex}` : '1:a:0';
+  const audioMap = localAudioPath
+    ? '1:a:0'
+    : typeof audioStreamIndex === 'number'
+      ? `1:${audioStreamIndex}`
+      : '1:a:0';
   const args: string[] = ['-hide_banner', '-loglevel', 'warning'];
 
   const videoInputArgs = buildInputNetworkArgs(pair.videoUrl, config, pair.videoHeaders);
@@ -86,15 +92,29 @@ export function buildFfmpegArgs(options: BuildFfmpegArgsOptions): string[] {
   }
   args.push('-i', pair.videoUrl);
 
-  const audioInputArgs = buildInputNetworkArgs(pair.audioUrl, config, pair.audioHeaders);
-  args.push(...audioInputArgs);
-  if (startSeconds && startSeconds > 0) {
-    args.push('-ss', startSeconds.toFixed(3));
+  if (localAudioPath) {
+    args.push(
+      '-protocol_whitelist', 'file,pipe',
+      '-format_whitelist', 'matroska,webm,mov,mp4,m4a,3gp,3g2,mj2'
+    );
+    if (startSeconds && startSeconds > 0) {
+      args.push('-ss', startSeconds.toFixed(3));
+    }
+    if (pair.audioOffsetMs !== 0) {
+      args.push('-itsoffset', (pair.audioOffsetMs / 1000).toFixed(3));
+    }
+    args.push('-i', localAudioPath);
+  } else {
+    const audioInputArgs = buildInputNetworkArgs(pair.audioUrl, config, pair.audioHeaders);
+    args.push(...audioInputArgs);
+    if (startSeconds && startSeconds > 0) {
+      args.push('-ss', startSeconds.toFixed(3));
+    }
+    if (pair.audioOffsetMs !== 0) {
+      args.push('-itsoffset', (pair.audioOffsetMs / 1000).toFixed(3));
+    }
+    args.push('-i', pair.audioUrl);
   }
-  if (pair.audioOffsetMs !== 0) {
-    args.push('-itsoffset', (pair.audioOffsetMs / 1000).toFixed(3));
-  }
-  args.push('-i', pair.audioUrl);
 
   if (durationSeconds && durationSeconds > 0) {
     args.push('-t', durationSeconds.toFixed(3));

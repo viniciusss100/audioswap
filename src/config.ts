@@ -26,6 +26,10 @@ export interface AppConfig {
   allowPrivateNetwork: boolean;
   maxActiveSessions: number;
   maxFfmpegProcesses: number;
+  audioCacheDir: string;
+  audioCacheMaxBytes: number;
+  audioCacheTtlMs: number;
+  maxAudioExtractions: number;
 }
 
 function parsePositiveInt(value: string | undefined, fallback: number): number {
@@ -86,5 +90,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     allowPrivateNetwork: env.ALLOW_PRIVATE_NETWORK === 'true',
     maxActiveSessions: parsePositiveInt(env.MAX_ACTIVE_SESSIONS, 16),
     maxFfmpegProcesses: parsePositiveInt(env.MAX_FFMPEG_PROCESSES, 24),
+    audioCacheDir: env.AUDIO_CACHE_DIR || './data/audio-cache',
+    audioCacheMaxBytes: parsePositiveInt(env.AUDIO_CACHE_MAX_BYTES, 2 * 1024 ** 3),
+    audioCacheTtlMs: parsePositiveInt(env.AUDIO_CACHE_TTL_MS, 6 * 60 * 60 * 1000),
+    maxAudioExtractions: parsePositiveInt(env.MAX_AUDIO_EXTRACTIONS, 2),
   };
 }

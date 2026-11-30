@@ -1,4 +1,5 @@
 import type { Request, Response } from 'express';
+import { getLocalAudioPath } from './audioExtractor.js';
 import { selectAudioTrackIndex } from './audioTrack.js';
 import type { AppConfig } from './config.js';
 import {
@@ -55,6 +56,7 @@ class RemuxSession {
     config: AppConfig,
     logger: Logger,
     audioStreamIndex: number | undefined,
+    localAudioPath: string | undefined,
     private readonly onDestroy: (key: string) => void
   ) {
     this.key = key;
@@ -62,7 +64,7 @@ class RemuxSession {
     this.idleMs = config.sessionIdleMs;
     this.logger = logger.child({ sessionKey: key });
 
-    const args = buildFfmpegArgs({ pair, config, startSeconds, audioStreamIndex });
+    const args = buildFfmpegArgs({ pair, config, startSeconds, audioStreamIndex, localAudioPath });
     this.managed = spawnManagedFfmpeg(args, config, this.logger);
 
     const stdout = this.managed.process.stdout;
@@ -359,6 +361,7 @@ export class RemuxSessionManager {
         this.logger,
         pair.audioHeaders
       );
+      const localAudioPath = await getLocalAudioPath(pair, this.config, this.logger);
       session = new RemuxSession(
         sessionKey,
         pair,
@@ -366,6 +369,7 @@ export class RemuxSessionManager {
         this.config,
         this.logger,
         audioStreamIndex,
+        localAudioPath,
         (key) => {
           if (this.sessions.get(key) === session) {
             this.sessions.delete(key);
