@@ -1,4 +1,5 @@
 import type { Request, Response } from 'express';
+import { selectAudioTrackIndex } from './audioTrack.js';
 import type { AppConfig } from './config.js';
 import {
   buildFfmpegArgs,
@@ -53,6 +54,7 @@ class RemuxSession {
     startSeconds: number,
     config: AppConfig,
     logger: Logger,
+    audioStreamIndex: number | undefined,
     private readonly onDestroy: (key: string) => void
   ) {
     this.key = key;
@@ -60,7 +62,7 @@ class RemuxSession {
     this.idleMs = config.sessionIdleMs;
     this.logger = logger.child({ sessionKey: key });
 
-    const args = buildFfmpegArgs({ pair, config, startSeconds });
+    const args = buildFfmpegArgs({ pair, config, startSeconds, audioStreamIndex });
     this.managed = spawnManagedFfmpeg(args, config, this.logger);
 
     const stdout = this.managed.process.stdout;
@@ -347,12 +349,23 @@ export class RemuxSessionManager {
     }
 
     if (!session) {
+      if (this.sessions.size >= this.config.maxActiveSessions) {
+        res.status(429).json({ error: 'Too many active remux sessions' });
+        return;
+      }
+      const audioStreamIndex = await selectAudioTrackIndex(
+        pair.audioUrl,
+        this.config,
+        this.logger,
+        pair.audioHeaders
+      );
       session = new RemuxSession(
         sessionKey,
         pair,
         startSeconds,
         this.config,
         this.logger,
+        audioStreamIndex,
         (key) => {
           if (this.sessions.get(key) === session) {
             this.sessions.delete(key);

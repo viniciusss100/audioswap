@@ -5,16 +5,27 @@ import {
   decodeStreamPairToken,
   encodeAddonConfig,
   encodeStreamPairToken,
+  isPrivateHostname,
   isValidHttpUrl,
   normalizeOffsetMs,
 } from '../src/encoding.js';
 
 describe('encoding & validation', () => {
-  it('validates http/https URLs and rejects invalid ones', () => {
+  it('validates http/https URLs, rejects credentials and invalid ones', () => {
     assert.equal(isValidHttpUrl('https://example.com/video.mkv'), true);
     assert.equal(isValidHttpUrl('http://localhost:8080/audio.mp4'), true);
+    assert.equal(isValidHttpUrl('http://user:pass@example.com/video.mkv'), false);
     assert.equal(isValidHttpUrl('file:///etc/passwd'), false);
     assert.equal(isValidHttpUrl('not-a-url'), false);
+  });
+
+  it('detects private/loopback hostnames', () => {
+    assert.equal(isPrivateHostname('127.0.0.1'), true);
+    assert.equal(isPrivateHostname('10.0.0.5'), true);
+    assert.equal(isPrivateHostname('192.168.1.20'), true);
+    assert.equal(isPrivateHostname('localhost'), true);
+    assert.equal(isPrivateHostname('example.com'), false);
+    assert.equal(isPrivateHostname('8.8.8.8'), false);
   });
 
   it('clamps audioOffsetMs within [-60000, 60000]', () => {
@@ -42,6 +53,24 @@ describe('encoding & validation', () => {
       format: 'fmp4',
       audioOffsetMs: -150,
     });
+  });
+
+  it('rejects tampered playback and config tokens', () => {
+    const pairToken = encodeStreamPairToken({
+      videoUrl: 'https://cdn.example.com/v.mkv',
+      audioUrl: 'https://cdn.example.com/a.mp4',
+      audioMode: 'replace',
+      format: 'fmp4',
+      audioOffsetMs: 0,
+    });
+    const tamperedPair = pairToken.slice(0, -1) + (pairToken.endsWith('A') ? 'B' : 'A');
+    assert.equal(decodeStreamPairToken(tamperedPair), null);
+
+    const configToken = encodeAddonConfig({
+      upstreamManifestUrl: 'https://example.com/manifest.json',
+    });
+    const tamperedConfig = configToken.slice(0, -1) + (configToken.endsWith('A') ? 'B' : 'A');
+    assert.equal(decodeAddonConfig(tamperedConfig), null);
   });
 
   it('roundtrips AddonUserConfig and filters invalid pairs', () => {

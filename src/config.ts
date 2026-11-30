@@ -22,6 +22,10 @@ export interface AppConfig {
   userAgent: string;
   storePath: string;
   upstreamManifestUrl?: string;
+  adminToken?: string;
+  allowPrivateNetwork: boolean;
+  maxActiveSessions: number;
+  maxFfmpegProcesses: number;
 }
 
 function parsePositiveInt(value: string | undefined, fallback: number): number {
@@ -78,5 +82,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
     storePath: env.STORE_PATH || './data/pairs.json',
     upstreamManifestUrl: env.UPSTREAM_MANIFEST_URL || undefined,
+    adminToken: env.ADMIN_TOKEN || undefined,
+    allowPrivateNetwork: env.ALLOW_PRIVATE_NETWORK === 'true',
+    maxActiveSessions: parsePositiveInt(env.MAX_ACTIVE_SESSIONS, 16),
+    maxFfmpegProcesses: parsePositiveInt(env.MAX_FFMPEG_PROCESSES, 24),
   };
 }

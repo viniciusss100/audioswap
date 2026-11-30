@@ -47,6 +47,7 @@ Quando o add-on busca os streams no add-on de origem, ele monta os pares por pon
 - Se houver um add-on secundário só de áudio, ele é usado como fonte de áudio e o ranking de vídeo vem do add-on principal.
 - Streams sem marca de dublagem só são usados como áudio se nenhum candidato tiver a marca (ou se as palavras-chave não encontrarem nada).
 - **PT-BR x PT-PT:** o addon lê `behaviorHints.audioLanguages` e as bandeiras `🇧🇷`/`🇵🇹`. Quando as palavras-chave pedem português brasileiro, fontes PT-BR ganham prioridade e PT-PT é penalizado. Assim o áudio PT-PT do DMM não vence um dub PT-BR do add-on secundário.
+- **Faixa de áudio:** no playback, o addon sonda as faixas do arquivo de áudio e mapeia a melhor faixa PT-BR/português (evita commentary/audiodescrição e prefere PT-BR a PT-PT), em vez de usar cegamente `1:a:0`.
 
 ### Add-on secundário de áudio
 
@@ -110,6 +111,16 @@ Para vídeo 4K, o caminho e o buffer da mídia importam mais que o caminho do ma
   UPSTREAM_TIMEOUT_MS=30000   # debrid lento
   ```
   Com 16 MB, a janela deslizante pode descartar o byte 0 e forçar o `ffmpeg` a reiniciar em um seek.
+
+## Segurança
+
+- **Tokens assinados (HMAC):** as URLs de playback (`/remux`, `/hls`) e o token de configuração são assinados com `TOKEN_SECRET`. Tokens antigos/não assinados deixam de funcionar; regenere a URL no `/configure`.
+- **Admin Token:** `/api/pairs`, `/api/test-addon`, `/api/upstream-streams`, `/api/sign-config` e `/api/diagnose` (raiz) exigem `X-Admin-Token` ou acesso via localhost. Cole o `ADMIN_TOKEN` no campo do `/configure`.
+- **CORS restrito:** apenas manifesto, `/stream`, `/remux` e `/hls` aceitam CORS `*`. As APIs administrativas não aceitam CORS, evitando leitura de pares/tokens por sites de terceiros.
+- **Headers de proxy:** somente `authorization`, `cookie`, `referer`, `user-agent`, `origin` e `x-*`, com limite de tamanho e sem CRLF/NUL. O `ffmpeg`/`ffprobe` usam `-protocol_whitelist` e `-format_whitelist`.
+- **Rede privada:** `ALLOW_PRIVATE_NETWORK=true` libera add-ons locais/LAN. Com `false`, URLs privadas são bloqueadas nas APIs administrativas; o token assinado continua sendo a credencial do dono.
+- **Logs:** URLs privadas são substituídas por `[url]` e `sessionKey` vira um hash curto; tokens de debrid não aparecem nos logs.
+- **Limites:** `MAX_ACTIVE_SESSIONS` (16) e `MAX_FFMPEG_PROCESSES` (24) evitam esgotar CPU/RAM com sessões abertas.
 
 ## Opções de saída: fMP4 (progressivo) x HLS x MKV x MPEG-TS
 
@@ -185,6 +196,11 @@ No `docker-compose.yml`, a imagem publicada é `ghcr.io/${GHCR_OWNER:-viniciusss
 | `HOST` | `0.0.0.0` | Endereço de bind |
 | `PUBLIC_URL` | `http://localhost:7004` | URL pública usada no manifesto e no `/configure` |
 | `STREAM_BASE_URL` | _(vazio)_ | URL direta usada nas URLs de mídia (`/remux`, `/hls`). Se vazio, usa `PUBLIC_URL`. Use o domínio do NPM para evitar o buffering do Cloudflare Tunnel. |
+| `TOKEN_SECRET` | _aleatório por processo_ | Segredo HMAC para tokens de playback/config. **Defina e mantenha** para as URLs sobreviverem a restarts. |
+| `ADMIN_TOKEN` | _(vazio)_ | Token das APIs administrativas (`X-Admin-Token`). Vazio = somente localhost. |
+| `ALLOW_PRIVATE_NETWORK` | `false` | Permite add-ons locais/LAN (`true` neste deploy). |
+| `MAX_ACTIVE_SESSIONS` | `16` | Limite de sessões `/remux` simultâneas. |
+| `MAX_FFMPEG_PROCESSES` | `24` | Limite de processos FFmpeg simultâneos. |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `FFMPEG_PATH` | `ffmpeg` | Caminho do binário `ffmpeg` |
 | `FFPROBE_PATH` | `ffprobe` | Caminho do binário `ffprobe` |
@@ -200,20 +216,22 @@ No `docker-compose.yml`, a imagem publicada é `ghcr.io/${GHCR_OWNER:-viniciusss
 ## Como Configurar e Testar
 
 1. **Interface Web (`/configure`):**
-   Acesse `http://localhost:7004/configure`, cole `videoUrl` e `audioUrl`, escolha o modo de áudio (`replace` ou `add`), formato (`fmp4`, `mkv`, `ts`) e opcionalmente um offset de sincronização (`audioOffsetMs`).
-   - Clique em **Instalar no Stremio** ou copie a URL do `/manifest.json` gerado para colar no **Stremio** ou **Nuvio**.
+   Acesse `http://localhost:7004/configure` (ou o domínio público), informe o **Admin Token** (`ADMIN_TOKEN` do `.env`) e preencha a URL do add-on de origem, o add-on secundário de áudio, as palavras-chave, o modo de áudio e o formato.
+   - Clique em **Gerar URL do Add-on** (a URL é assinada com HMAC) e em **Instalar no Stremio**, ou copie a URL do `/manifest.json` para o **Stremio**/**Nuvio**.
+   - Sem o Admin Token, as APIs administrativas só funcionam via localhost.
 
-2. **Uso Direto via Query Params:**
+2. **Uso Direto via Query Params (admin/localhost):**
    - Stream Stremio: `GET /stream/movie/tt0000000.json?videoUrl=...&audioUrl=...&audioMode=replace&format=fmp4`
    - Remux direto: `GET /remux?videoUrl=...&audioUrl=...&audioMode=replace&format=fmp4`
    - Diagnóstico das fontes (sem download completo): `GET /probe?videoUrl=...&audioUrl=...`
    - Diagnóstico do add-on primário + secundário e dos pares: `GET /<config>/api/diagnose?type=series&id=tt18224594:1:8`
    - Teste de conectividade com o add-on de origem: `GET /api/test-addon?manifestUrl=...`
+   - URLs diretas com `videoUrl`/`audioUrl` exigem `X-Admin-Token` (ou localhost). O player usa tokens assinados, sem precisar do admin token.
 
 3. **Teste rápido com `ffplay` / `curl`:**
 ```bash
-curl -I "http://localhost:7004/remux?videoUrl=https://...&audioUrl=https://..."
-ffplay "http://localhost:7004/remux?videoUrl=https://...&audioUrl=https://..."
+curl -I -H "X-Admin-Token: $ADMIN_TOKEN" "http://localhost:7004/remux?videoUrl=https://...&audioUrl=https://..."
+ffplay "http://localhost:7004/remux?urlDoTokenAssinado"
 ```
 
 ## Testes Automatizados

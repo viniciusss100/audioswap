@@ -1,13 +1,64 @@
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { AudioMode, OutputFormat } from './config.js';
 import type { AddonUserConfig, StreamPairConfig } from './types.js';
+
+const TOKEN_SECRET = process.env.TOKEN_SECRET || randomBytes(32).toString('hex');
+
+function signPayload(payload: string): string {
+  return createHmac('sha256', TOKEN_SECRET).update(payload).digest('base64url');
+}
+
+function signaturesMatch(received: string, expected: string): boolean {
+  const a = Buffer.from(received);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function packSigned(obj: unknown): string {
+  const payload = encodeBase64Url(obj);
+  return `${payload}.${signPayload(payload)}`;
+}
+
+function unpackSigned<T>(token: string): T | null {
+  const separator = token.lastIndexOf('.');
+  if (separator <= 0 || separator >= token.length - 1) return null;
+  const payload = token.slice(0, separator);
+  const signature = token.slice(separator + 1);
+  if (!signaturesMatch(signature, signPayload(payload))) return null;
+  return decodeBase64Url<T>(payload);
+}
 
 export function isValidHttpUrl(raw: string): boolean {
   try {
     const parsed = new URL(raw);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password) return false;
+    return parsed.hostname.length > 0;
   } catch {
     return false;
   }
+}
+
+/** Literal private/loopback hosts (DNS rebinding is handled by signed tokens). */
+export function isPrivateHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return true;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) {
+    const [a, b] = host.split('.').map(Number);
+    return (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168)
+    );
+  }
+  if (host.includes(':')) {
+    return host === '::1' || host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80');
+  }
+  return false;
 }
 
 export function normalizeAudioMode(raw: unknown, fallback: AudioMode = 'replace'): AudioMode {
@@ -62,15 +113,21 @@ export function encodeStreamPairToken(pair: StreamPairConfig): string {
   };
   if (pair.videoHeaders) compact.videoHeaders = pair.videoHeaders;
   if (pair.audioHeaders) compact.audioHeaders = pair.audioHeaders;
-  return encodeBase64Url(compact);
+  return packSigned(compact);
 }
 
 export function sanitizeHeaders(raw: unknown): Record<string, string> | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const result: Record<string, string> = {};
   for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
-    if (typeof value === 'string' && key.trim() !== '') {
-      result[key.trim()] = value;
+    const name = key.trim();
+    if (
+      typeof value === 'string' &&
+      /^(authorization|cookie|referer|user-agent|origin|x-[a-z0-9-]+)$/i.test(name) &&
+      value.length <= 8192 &&
+      !/[\r\n\0]/.test(value)
+    ) {
+      result[name] = value;
     }
   }
   return Object.keys(result).length > 0 ? result : undefined;
@@ -80,7 +137,7 @@ export function decodeStreamPairToken(
   token: string,
   defaults: { audioMode: AudioMode; format: OutputFormat } = { audioMode: 'replace', format: 'fmp4' }
 ): StreamPairConfig | null {
-  const raw = decodeBase64Url<Partial<StreamPairConfig>>(token);
+  const raw = unpackSigned<Partial<StreamPairConfig>>(token);
   if (!raw || typeof raw.videoUrl !== 'string' || typeof raw.audioUrl !== 'string') {
     return null;
   }
@@ -104,14 +161,14 @@ export function decodeStreamPairToken(
 }
 
 export function encodeAddonConfig(config: AddonUserConfig): string {
-  return encodeBase64Url(config);
+  return packSigned(config);
 }
 
 export function decodeAddonConfig(
   token: string,
   defaults: { audioMode: AudioMode; format: OutputFormat } = { audioMode: 'replace', format: 'fmp4' }
 ): AddonUserConfig | null {
-  const raw = decodeBase64Url<Record<string, unknown>>(token);
+  const raw = unpackSigned<Record<string, unknown>>(token);
   if (!raw || typeof raw !== 'object') {
     return null;
   }

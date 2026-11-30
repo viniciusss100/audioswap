@@ -27,7 +27,13 @@ interface FfprobeJson {
 
 function ffprobeHeadersArg(headers?: Record<string, string>): string | null {
   if (!headers) return null;
-  const entries = Object.entries(headers).filter(([key, value]) => key.trim() && value !== undefined);
+  const entries = Object.entries(headers).filter(
+    ([key, value]) =>
+      /^(authorization|cookie|referer|user-agent|origin|x-[a-z0-9-]+)$/i.test(key.trim()) &&
+      typeof value === 'string' &&
+      value.length <= 8192 &&
+      !/[\r\n\0]/.test(value)
+  );
   if (entries.length === 0) return null;
   return entries.map(([key, value]) => `${key}: ${value}`).join('\r\n') + '\r\n';
 }

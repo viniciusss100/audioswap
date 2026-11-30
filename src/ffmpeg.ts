@@ -11,7 +11,12 @@ export interface BuildFfmpegArgsOptions {
   durationSeconds?: number;
   outputFormatOverride?: OutputFormat;
   hlsTimestampOffset?: number;
+  /** Absolute stream index of the selected audio track (e.g. 2 -> -map 1:2). */
+  audioStreamIndex?: number;
 }
+
+const FFMPEG_FORMAT_WHITELIST =
+  'matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,mpegts,mpeg,avi,flv,hls';
 
 export function getContentTypeForFormat(format: OutputFormat): string {
   switch (format) {
@@ -26,9 +31,15 @@ export function getContentTypeForFormat(format: OutputFormat): string {
 
 function formatHeadersArg(headers?: Record<string, string>): string | null {
   if (!headers) return null;
-  const entries = Object.entries(headers).filter(([k, v]) => k.trim() && v !== undefined);
+  const entries = Object.entries(headers).filter(
+    ([key, value]) =>
+      /^(authorization|cookie|referer|user-agent|origin|x-[a-z0-9-]+)$/i.test(key) &&
+      typeof value === 'string' &&
+      value.length <= 8192 &&
+      !/[\r\n\0]/.test(value)
+  );
   if (entries.length === 0) return null;
-  return entries.map(([k, v]) => `${k}: ${v}`).join('\r\n') + '\r\n';
+  return entries.map(([key, value]) => `${key}: ${value}`).join('\r\n') + '\r\n';
 }
 
 function buildInputNetworkArgs(
@@ -40,6 +51,8 @@ function buildInputNetworkArgs(
   if (url.startsWith('http://') || url.startsWith('https://')) {
     const customUa = headers?.['User-Agent'] || headers?.['user-agent'] || config.userAgent;
     args.push(
+      '-protocol_whitelist', 'http,https,tcp,tls,crypto,httpproxy',
+      '-format_whitelist', FFMPEG_FORMAT_WHITELIST,
       '-reconnect', '1',
       '-reconnect_streamed', '1',
       '-reconnect_delay_max', '5',
@@ -61,8 +74,9 @@ function buildInputNetworkArgs(
  * directly to the target timestamp without downloading the entire file.
  */
 export function buildFfmpegArgs(options: BuildFfmpegArgsOptions): string[] {
-  const { pair, config, startSeconds, durationSeconds, outputFormatOverride, hlsTimestampOffset } = options;
+  const { pair, config, startSeconds, durationSeconds, outputFormatOverride, hlsTimestampOffset, audioStreamIndex } = options;
   const format = outputFormatOverride || pair.format;
+  const audioMap = typeof audioStreamIndex === 'number' ? `1:${audioStreamIndex}` : '1:a:0';
   const args: string[] = ['-hide_banner', '-loglevel', 'warning'];
 
   const videoInputArgs = buildInputNetworkArgs(pair.videoUrl, config, pair.videoHeaders);
@@ -89,12 +103,12 @@ export function buildFfmpegArgs(options: BuildFfmpegArgsOptions): string[] {
   // Stream mapping according to selected audio mode
   args.push('-map', '0:v:0');
   if (pair.audioMode === 'replace') {
-    args.push('-map', '1:a:0');
+    args.push('-map', audioMap);
   } else if (pair.audioMode === 'add') {
-    args.push('-map', '1:a:0', '-map', '0:a?');
+    args.push('-map', audioMap, '-map', '0:a?');
   } else {
     // add-keep-original: keep original audio as primary, secondary as second track
-    args.push('-map', '0:a?', '-map', '1:a:0');
+    args.push('-map', '0:a?', '-map', audioMap);
   }
 
   // Copy video without re-encoding; transcode audio to AAC for broad player compatibility
@@ -144,6 +158,9 @@ export function spawnManagedFfmpeg(
   config: AppConfig,
   logger: Logger
 ): ManagedFfmpegProcess {
+  if (activeProcesses.size >= config.maxFfmpegProcesses) {
+    throw new Error(`FFmpeg concurrency limit reached (${config.maxFfmpegProcesses})`);
+  }
   logger.debug('Spawning ffmpeg', { args: args.join(' ') });
   const child = spawn(config.ffmpegPath, args, {
     stdio: ['ignore', 'pipe', 'pipe'],

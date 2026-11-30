@@ -1,4 +1,5 @@
 import type { Request, Response } from 'express';
+import { selectAudioTrackIndex } from './audioTrack.js';
 import type { AppConfig } from './config.js';
 import { buildFfmpegArgs, spawnManagedFfmpeg } from './ffmpeg.js';
 import type { Logger } from './logger.js';
@@ -51,6 +52,9 @@ export async function handleHlsPlaylist(
 
   lines.push('#EXT-X-ENDLIST');
 
+  // Warm the audio-track selection while the player parses the playlist.
+  void selectAudioTrackIndex(pair.audioUrl, config, logger, pair.audioHeaders);
+
   res.status(200).set({
     'Content-Type': 'application/vnd.apple.mpegurl',
     'Cache-Control': 'no-store',
@@ -61,7 +65,7 @@ export async function handleHlsPlaylist(
  * Streams a single HLS .ts segment on-demand using FFmpeg -ss/-t on both
  * videoUrl and audioUrl (HTTP Range seeking, zero full-file download).
  */
-export function handleHlsSegment(
+export async function handleHlsSegment(
   req: Request,
   res: Response,
   token: string,
@@ -70,7 +74,7 @@ export function handleHlsSegment(
   config: AppConfig,
   logger: Logger,
   segmentCache: SegmentCache
-): void {
+): Promise<void> {
   const segDur = config.hlsSegmentDuration;
   const startSeconds = segmentIndex * segDur;
   const cacheKey = `${token}|${segmentIndex}`;
@@ -86,6 +90,13 @@ export function handleHlsSegment(
     return;
   }
 
+  const audioStreamIndex = await selectAudioTrackIndex(
+    pair.audioUrl,
+    config,
+    logger,
+    pair.audioHeaders
+  );
+
   const args = buildFfmpegArgs({
     pair,
     config,
@@ -93,6 +104,7 @@ export function handleHlsSegment(
     durationSeconds: segDur,
     outputFormatOverride: 'ts',
     hlsTimestampOffset: startSeconds,
+    audioStreamIndex,
   });
 
   const managed = spawnManagedFfmpeg(args, config, logger.child({ hlsSegment: segmentIndex }));

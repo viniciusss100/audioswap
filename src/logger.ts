@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { LogLevel } from './config.js';
 
 const LEVEL_WEIGHT: Record<LogLevel, number> = {
@@ -6,6 +7,18 @@ const LEVEL_WEIGHT: Record<LogLevel, number> = {
   warn: 30,
   error: 40,
 };
+
+function redactString(value: string): string {
+  return value.replace(/https?:\/\/[^\s"'<>]+/gi, '[url]');
+}
+
+function redactValue(key: string, value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  if (key === 'sessionKey') {
+    return `session:${createHash('sha256').update(value).digest('hex').slice(0, 12)}`;
+  }
+  return redactString(value);
+}
 
 export interface Logger {
   debug(message: string, meta?: Record<string, unknown>): void;
@@ -20,12 +33,15 @@ export function createLogger(minLevel: LogLevel = 'info', baseContext: Record<st
 
   function emit(level: LogLevel, message: string, meta?: Record<string, unknown>): void {
     if (LEVEL_WEIGHT[level] < minWeight) return;
+    const context: Record<string, unknown> = { ...baseContext, ...(meta || {}) };
+    for (const [key, value] of Object.entries(context)) {
+      context[key] = redactValue(key, value);
+    }
     const payload = {
       ts: new Date().toISOString(),
       level,
-      msg: message,
-      ...baseContext,
-      ...(meta || {}),
+      msg: redactString(message),
+      ...context,
     };
     const line = JSON.stringify(payload);
     if (level === 'error' || level === 'warn') {

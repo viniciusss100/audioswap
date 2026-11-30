@@ -6,7 +6,7 @@ import type { StreamPairConfig, StremioManifest, StremioStream } from './types.j
 export function buildManifest(): StremioManifest {
   return {
     id: 'community.audioswap.remux',
-    version: '1.3.7',
+    version: '1.3.8',
     name: 'audioswap',
     description:
       'Substitui ou injeta faixa de áudio combinando streams de um add-on Stremio sob demanda via HTTP Range requests e FFmpeg.',
@@ -157,6 +157,12 @@ export function renderConfigureHtml(config: AppConfig, existingConfigToken?: str
 
     <div class="card">
       <h2>1. Configurar Add-on para Stremio / Nuvio</h2>
+      <label for="adminToken">Admin Token (APIs de configuração)</label>
+      <input id="adminToken" type="password" autocomplete="off" />
+      <p class="hint">
+        Defina <code>ADMIN_TOKEN</code> no <code>.env</code> e cole aqui. Necessário para
+        testar/buscar/salvar pares e gerar a URL assinada. Sem ele, as APIs só funcionam via localhost.
+      </p>
       <label for="upstreamManifestUrl">URL do Add-on de Origem (manifest.json)</label>
       <input id="upstreamManifestUrl" type="url" />
       <p class="hint">
@@ -260,15 +266,12 @@ export function renderConfigureHtml(config: AppConfig, existingConfigToken?: str
     const EXISTING_TOKEN = ${JSON.stringify(existingConfigToken || '')};
     let fetchedStreams = [];
 
-    function toBase64Url(obj) {
-      const json = JSON.stringify(obj);
-      const bytes = new TextEncoder().encode(json);
-      let bin = '';
-      for (const b of bytes) bin += String.fromCharCode(b);
-      return btoa(bin).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
+    function adminHeaders(extra) {
+      const token = document.getElementById('adminToken').value.trim();
+      return Object.assign({ 'Content-Type': 'application/json' }, extra || {}, token ? { 'x-admin-token': token } : {});
     }
 
-    function generateAddonUrl() {
+    async function generateAddonUrl() {
       const upstreamManifestUrl = document.getElementById('upstreamManifestUrl').value.trim();
       const audioAddonManifestUrl = document.getElementById('audioAddonManifestUrl').value.trim();
       const keywordsRaw = document.getElementById('audioKeywords').value;
@@ -283,14 +286,21 @@ export function renderConfigureHtml(config: AppConfig, existingConfigToken?: str
         defaultAudioOffsetMs: Number(document.getElementById('audioOffsetMs').value || 0),
       };
 
-      const token = toBase64Url(cfg);
-      const manifest = upstreamManifestUrl
-        ? BASE_URL + '/' + token + '/manifest.json'
-        : BASE_URL + '/manifest.json';
-
-      document.getElementById('manifestUrl').textContent = manifest;
-      document.getElementById('stremioInstall').href = manifest.replace(/^https?:\\/\\//, 'stremio://');
-      document.getElementById('addonOutput').classList.remove('hidden');
+      try {
+        const res = await fetch('/api/sign-config', {
+          method: 'POST',
+          headers: adminHeaders(),
+          body: JSON.stringify(cfg),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.token) throw new Error(data.error || 'Falha ao assinar a configuração.');
+        const manifest = BASE_URL + '/' + data.token + '/manifest.json';
+        document.getElementById('manifestUrl').textContent = manifest;
+        document.getElementById('stremioInstall').href = manifest.replace(/^https?:\\/\\//, 'stremio://');
+        document.getElementById('addonOutput').classList.remove('hidden');
+      } catch (err) {
+        alert(err.message);
+      }
     }
 
     async function searchUpstream() {
@@ -304,7 +314,7 @@ export function renderConfigureHtml(config: AppConfig, existingConfigToken?: str
       }
       container.innerHTML = '<span class="badge">Buscando streams no add-on...</span>';
       try {
-        const res = await fetch('/api/upstream-streams?manifestUrl=' + encodeURIComponent(manifestUrl) + '&type=' + encodeURIComponent(type) + '&id=' + encodeURIComponent(id));
+        const res = await fetch('/api/upstream-streams?manifestUrl=' + encodeURIComponent(manifestUrl) + '&type=' + encodeURIComponent(type) + '&id=' + encodeURIComponent(id), { headers: adminHeaders() });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Erro ao buscar');
         fetchedStreams = data.streams || [];
@@ -420,7 +430,7 @@ export function renderConfigureHtml(config: AppConfig, existingConfigToken?: str
       }
       el.innerHTML = '<span class="badge">Testando a partir do servidor...</span>';
       try {
-        const res = await fetch('/api/test-addon?manifestUrl=' + encodeURIComponent(manifestUrl));
+        const res = await fetch('/api/test-addon?manifestUrl=' + encodeURIComponent(manifestUrl), { headers: adminHeaders() });
         const d = await res.json();
         if (!res.ok || !d.ok) {
           el.innerHTML = '<span class="badge err">Falhou: ' + escapeHtml(d.error || 'erro desconhecido') + '</span>' +
@@ -449,7 +459,7 @@ export function renderConfigureHtml(config: AppConfig, existingConfigToken?: str
       }
       const res = await fetch('/api/pairs', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: adminHeaders(),
         body: JSON.stringify({
           id,
           title: title || undefined,
@@ -477,7 +487,7 @@ export function renderConfigureHtml(config: AppConfig, existingConfigToken?: str
     async function loadSavedPairs() {
       const el = document.getElementById('savedPairsList');
       try {
-        const res = await fetch('/api/pairs');
+        const res = await fetch('/api/pairs', { headers: adminHeaders() });
         const data = await res.json();
         const list = data.pairs || [];
         if (list.length === 0) {
@@ -492,12 +502,12 @@ export function renderConfigureHtml(config: AppConfig, existingConfigToken?: str
           '</div><button class="danger" type="button" onclick="deletePair(' + idx + ')">Remover</button></div>'
         )).join('');
       } catch {
-        el.innerHTML = '<span class="badge">Erro ao carregar pares.</span>';
+        el.innerHTML = '<span class="badge">Informe o Admin Token para carregar os pares.</span>';
       }
     }
 
     async function deletePair(idx) {
-      await fetch('/api/pairs/' + idx, { method: 'DELETE' });
+      await fetch('/api/pairs/' + idx, { method: 'DELETE', headers: adminHeaders() });
       await loadSavedPairs();
     }
 
@@ -511,7 +521,9 @@ export function renderConfigureHtml(config: AppConfig, existingConfigToken?: str
 
     if (EXISTING_TOKEN) {
       try {
-        const json = atob(EXISTING_TOKEN.replace(/-/g, '+').replace(/_/g, '/'));
+        const payload = EXISTING_TOKEN.split('.')[0];
+        const padded = payload + '='.repeat((4 - (payload.length % 4)) % 4);
+        const json = atob(padded.replace(/-/g, '+').replace(/_/g, '/'));
         const parsed = JSON.parse(json);
         if (parsed.upstreamManifestUrl) document.getElementById('upstreamManifestUrl').value = parsed.upstreamManifestUrl;
         if (parsed.audioAddonManifestUrl) document.getElementById('audioAddonManifestUrl').value = parsed.audioAddonManifestUrl;
@@ -519,9 +531,17 @@ export function renderConfigureHtml(config: AppConfig, existingConfigToken?: str
         if (parsed.defaultAudioMode) document.getElementById('audioMode').value = parsed.defaultAudioMode;
         if (parsed.defaultFormat) document.getElementById('format').value = parsed.defaultFormat;
         if (parsed.defaultAudioOffsetMs !== undefined) document.getElementById('audioOffsetMs').value = parsed.defaultAudioOffsetMs;
-        generateAddonUrl();
       } catch (_) {}
     }
+
+    const savedAdminToken = localStorage.getItem('audioswapAdminToken');
+    if (savedAdminToken) document.getElementById('adminToken').value = savedAdminToken;
+    document.getElementById('adminToken').addEventListener('change', (event) => {
+      const value = event.target.value.trim();
+      if (value) localStorage.setItem('audioswapAdminToken', value);
+      else localStorage.removeItem('audioswapAdminToken');
+      loadSavedPairs();
+    });
 
     loadSavedPairs();
   </script>
