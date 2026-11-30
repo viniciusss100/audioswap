@@ -50,6 +50,13 @@ export class SegmentCache {
     return this.totalBytes;
   }
 
+  clear(): number {
+    const count = this.entries.size;
+    this.entries.clear();
+    this.totalBytes = 0;
+    return count;
+  }
+
   private remove(key: string, entry: CacheEntry): void {
     this.entries.delete(key);
     this.totalBytes -= entry.buffer.length;

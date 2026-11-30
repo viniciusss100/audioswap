@@ -166,3 +166,10 @@ export async function selectAudioTrackIndex(
   inflight.set(cacheKey, task);
   return task;
 }
+
+/** Clears cached audio-track probes (used by the admin cache-clear button). */
+export function clearAudioTrackCache(): number {
+  const count = trackCache.size;
+  trackCache.clear();
+  return count;
+}

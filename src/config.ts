@@ -76,7 +76,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     upstreamTimeoutMs: parsePositiveInt(env.UPSTREAM_TIMEOUT_MS, 15000),
     sessionIdleMs: parsePositiveInt(env.SESSION_IDLE_MS, 30000),
     bufferMaxBytes: parsePositiveInt(env.BUFFER_MAX_BYTES, 16 * 1024 * 1024),
-    hlsSegmentDuration: parsePositiveInt(env.HLS_SEGMENT_DURATION, 6),
+    hlsSegmentDuration: parsePositiveInt(env.HLS_SEGMENT_DURATION, 10),
     hlsSegmentCacheBytes: parsePositiveInt(env.HLS_SEGMENT_CACHE_BYTES, 256 * 1024 * 1024),
     hlsSegmentCacheTtlMs: parsePositiveInt(env.HLS_SEGMENT_CACHE_TTL_MS, 600000),
     defaultFormat: parseOutputFormat(env.DEFAULT_FORMAT),

@@ -1,6 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 import express, { type Express, type Request, type Response } from 'express';
-import { killAllAudioExtractions, startAudioCacheSweeper } from './audioExtractor.js';
+import { clearAudioCache, killAllAudioExtractions, startAudioCacheSweeper } from './audioExtractor.js';
 import type { AppConfig } from './config.js';
 import {
   decodeAddonConfig,
@@ -16,8 +16,9 @@ import {
 import { getActiveFfmpegCount, killAllActiveFfmpeg } from './ffmpeg.js';
 import { handleHlsPlaylist, handleHlsSegment } from './hls.js';
 import type { Logger } from './logger.js';
-import { checkUpstreamRangeSupport, probeMediaUrl } from './probe.js';
+import { clearProbeCache, checkUpstreamRangeSupport, probeMediaUrl } from './probe.js';
 import { RemuxSessionManager } from './rangeSession.js';
+import { clearAudioTrackCache } from './audioTrack.js';
 import { SegmentCache } from './segmentCache.js';
 import { PairStore } from './store.js';
 import { buildManifest, buildStreamsForPairs, renderConfigureHtml } from './stremio.js';
@@ -278,6 +279,23 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
   app.get(['/configure', '/:config/configure'], (req: Request, res: Response) => {
     const token = typeof req.params.config === 'string' ? req.params.config : undefined;
     res.type('html').send(renderConfigureHtml(config, token));
+  });
+
+  // API: Clear HLS segment, probe/search and extracted-audio caches.
+  app.post('/api/clear-cache', async (req: Request, res: Response) => {
+    if (!requireAdmin(req, res, config)) return;
+    const segments = segmentCache.clear();
+    const probes = clearProbeCache();
+    const tracks = clearAudioTrackCache();
+    const audio = await clearAudioCache(config, logger);
+    res.json({
+      ok: true,
+      segmentsCleared: segments,
+      probesCleared: probes,
+      audioTrackProbesCleared: tracks,
+      audioFilesCleared: audio.files,
+      audioBytesCleared: audio.bytes,
+    });
   });
 
   // API: Sign the add-on configuration token (prevents forged SSRF configs).

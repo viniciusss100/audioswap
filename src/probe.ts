@@ -183,3 +183,10 @@ export async function checkUpstreamRangeSupport(
     clearTimeout(timer);
   }
 }
+
+/** Clears cached ffprobe results (used by the admin cache-clear button). */
+export function clearProbeCache(): number {
+  const count = probeCache.size;
+  probeCache.clear();
+  return count;
+}

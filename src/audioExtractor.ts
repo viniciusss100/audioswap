@@ -223,3 +223,43 @@ export function startAudioCacheSweeper(config: AppConfig, logger: Logger): void 
   }, 30 * 60 * 1000);
   sweepTimer.unref();
 }
+
+/** Kills active extractions and deletes all cached .mka/.part files. */
+export async function clearAudioCache(
+  config: AppConfig,
+  logger: Logger
+): Promise<{ files: number; bytes: number }> {
+  for (const child of activeProcesses) {
+    try {
+      child.kill('SIGTERM');
+    } catch {
+      // ignore
+    }
+  }
+  activeProcesses.clear();
+  extractions.clear();
+  failedUntil.clear();
+
+  let files = 0;
+  let bytes = 0;
+  try {
+    await mkdir(config.audioCacheDir, { recursive: true });
+    const names = await readdir(config.audioCacheDir);
+    for (const name of names) {
+      if (!name.endsWith('.mka') && !name.includes('.part-')) continue;
+      const path = join(config.audioCacheDir, name);
+      try {
+        const info = await stat(path);
+        bytes += info.size;
+        await unlink(path);
+        files += 1;
+      } catch {
+        // ignore
+      }
+    }
+  } catch (err) {
+    logger.debug('Audio cache clear failed', { error: (err as Error).message });
+  }
+  logger.info('Audio cache cleared', { files, bytes });
+  return { files, bytes };
+}

@@ -15,7 +15,7 @@ Add-on compatível com o protocolo **Stremio** e clientes como **Nuvio (ExoPlaye
 
 2. **Saída (Add-on -> Player):**
    - **Modo Progressivo com Buffer Deslizante (`/remux`):** Suporta `HEAD`, `Accept-Ranges: bytes`, `200 OK` contínuo e `206 Partial Content` com janela deslizante em RAM (`BUFFER_MAX_BYTES`, padrão 16 MB) para atender requisições *chunked* sequenciais sem reiniciar o `ffmpeg`. Ao desconectar o cliente, o processo `ffmpeg` é encerrado (`SIGTERM` -> `SIGKILL`).
-   - **Modo HLS Sob Demanda (`/hls/:token/playlist.m3u8`):** Gera uma playlist VOD virtual e remuxa cada segmento `.ts` de 6s sob demanda usando `-ss` + `-t` em ambas as URLs de origem. Permite *seek* instantâneo para qualquer minuto do filme no ExoPlayer/Nuvio/Stremio sem baixar o arquivo inteiro.
+   - **Modo HLS Sob Demanda (`/hls/:token/playlist.m3u8`):** Gera uma playlist VOD virtual e remuxa cada segmento `.ts` de **10s** (configurável) sob demanda usando `-ss` + `-t` em ambas as URLs de origem. Permite *seek* instantâneo para qualquer minuto do filme no ExoPlayer/Nuvio/Stremio sem baixar o arquivo inteiro.
 
 ## Formatação dos streams no Stremio/Nuvio
 
@@ -100,6 +100,7 @@ Para vídeo 4K, o caminho e o buffer da mídia importam mais que o caminho do ma
   gzip off;
   tcp_nodelay on;
   ```
+- **Segmentos de 10s:** cada requisição entrega 10s de reprodução (contra 6s antes), reduzindo a frequência com que o player pausa. O primeiro segmento demora um pouco mais para ficar pronto; com áudio local, o teste 1080p gerou um segmento de 10s em ~4–5s. Se a origem for muito lenta, use 8s.
 - **Cache de segmentos HLS:** segmentos gerados ficam em RAM (`HLS_SEGMENT_CACHE_BYTES`, 256 MB / 10 min). Se o player repetir o mesmo segmento após um stall ou seek, ele é servido na hora, sem reiniciar o `ffmpeg`.
 - **Extração local de áudio:** a faixa PT-BR escolhida é extraída em background para um `.mka` em `data/audio-cache`. Enquanto extrai, os segmentos usam o áudio remoto; quando o arquivo fica pronto, passam a usar o áudio local (seek rápido e sem depender da origem de áudio a cada segmento). O cache tem TTL e limite de tamanho.
 - **Cloudflare + segmentos lentos:** o addon envia os headers do segmento imediatamente. Sem isso, o Cloudflare devolvia 502 quando o `ffmpeg` demorava >15s para o primeiro byte. Se o player desistir, a geração continua em background e o próximo retry vem do cache.
@@ -128,7 +129,7 @@ Para vídeo 4K, o caminho e o buffer da mídia importam mais que o caminho do ma
 | Opção | Como o player recebe | Seek | Compatibilidade | Custo no servidor |
 | --- | --- | --- | --- | --- |
 | **fMP4** (`/remux`) | MP4 fragmentado progressivo (`video/mp4`), um `ffmpeg` por sessão | **Sem seek arbitrário:** só progressivo do início. Ao pular, o player reinicia o `ffmpeg` | ExoPlayer, Nuvio e Web para reprodução sequencial | 1 processo + até `BUFFER_MAX_BYTES` em RAM por sessão |
-| **HLS** (`/hls`) | Playlist VOD + segmentos `.ts` de 6s | Nativo: o player pede só o segmento do minuto desejado | **Recomendado** para ExoPlayer/Nuvio/Stremio com seek | 1 `ffmpeg` curto por segmento + cache RAM (256 MB) |
+| **HLS** (`/hls`) | Playlist VOD + segmentos `.ts` de **10s** | Nativo: o player pede só o segmento do minuto desejado | **Recomendado** para ExoPlayer/Nuvio/Stremio com seek | 1 `ffmpeg` curto por segmento + cache RAM (256 MB) |
 | **MKV** (`/remux?format=mkv`) | Arquivo Matroska progressivo | Depende do player; `notWebReady` força player nativo | Ótimo em player nativo (Nuvio/VLC), ruim no Web | Igual ao fMP4 |
 | **MPEG-TS** (`/remux?format=ts`) | TS progressivo | Depende do player | Muito ampla, porém sem compressão de contêiner | Igual ao fMP4 |
 
@@ -212,7 +213,7 @@ No `docker-compose.yml`, a imagem publicada é `ghcr.io/${GHCR_OWNER:-viniciusss
 | `UPSTREAM_TIMEOUT_MS` | `15000` | Timeout de rede para URLs de origem (ms). Para debrid lento, use `30000`. |
 | `SESSION_IDLE_MS` | `30000` | Tempo de inatividade antes de encerrar sessão Range. Para 4K, use `120000`. |
 | `BUFFER_MAX_BYTES` | `16777216` | Tamanho máximo da janela em RAM por sessão (16 MB). Para 4K, use `67108864` (64 MB). |
-| `HLS_SEGMENT_DURATION` | `6` | Duração de cada segmento HLS em segundos |
+| `HLS_SEGMENT_DURATION` | `10` | Duração de cada segmento HLS. 10–12 reduz pausas; 6–8 inicia mais rápido, mas o player pede segmentos com mais frequência. |
 | `HLS_SEGMENT_CACHE_BYTES` | `268435456` | Cache em RAM dos segmentos HLS (256 MB). Evita regenerar o mesmo segmento em retries/seeks. |
 | `HLS_SEGMENT_CACHE_TTL_MS` | `600000` | Tempo de vida de cada segmento no cache (10 min). |
 | `DEFAULT_FORMAT` | `fmp4` | Contêiner padrão: `fmp4`, `mkv` ou `ts` |

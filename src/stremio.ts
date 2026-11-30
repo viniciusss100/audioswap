@@ -6,7 +6,7 @@ import type { StreamPairConfig, StremioManifest, StremioStream } from './types.j
 export function buildManifest(): StremioManifest {
   return {
     id: 'community.audioswap.remux',
-    version: '1.3.9',
+    version: '1.4.0',
     name: 'audioswap',
     description:
       'Substitui ou injeta faixa de áudio combinando streams de um add-on Stremio sob demanda via HTTP Range requests e FFmpeg.',
@@ -130,6 +130,7 @@ export function renderConfigureHtml(config: AppConfig, existingConfigToken?: str
     @media (max-width: 640px) { .row, .row2 { grid-template-columns: 1fr; } }
     .actions { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-top: 1.1rem; }
     button, a.btn { cursor: pointer; border: 0; border-radius: 8px; padding: 0.65rem 1.05rem; font-size: 0.92rem; font-weight: 600; text-decoration: none; display: inline-flex; align-items: center; gap: 0.4rem; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
     .primary { background: var(--accent); color: #fff; }
     .secondary { background: #262b38; color: var(--text); }
     .danger { background: var(--red); color: #fff; padding: 0.35rem 0.65rem; font-size: 0.8rem; }
@@ -259,6 +260,18 @@ export function renderConfigureHtml(config: AppConfig, existingConfigToken?: str
       <h2>3. Pares Salvos / Processados no Servidor</h2>
       <div id="savedPairsList"><span class="badge">Carregando...</span></div>
     </div>
+
+    <div class="card">
+      <h2>4. Caches de áudio e pesquisas</h2>
+      <p class="sub" style="margin-bottom: 0.75rem;">
+        Limpa os áudios extraídos em disco, os segmentos HLS em RAM e os resultados de probe/pesquisa.
+        O botão ativa depois que o Admin Token é informado.
+      </p>
+      <button id="clearCacheBtn" class="secondary" type="button" disabled onclick="clearCaches()">
+        Limpar caches de áudio/pesquisas
+      </button>
+      <div id="clearCacheResult" style="margin-top: 0.5rem;"></div>
+    </div>
   </div>
 
   <script>
@@ -269,6 +282,37 @@ export function renderConfigureHtml(config: AppConfig, existingConfigToken?: str
     function adminHeaders(extra) {
       const token = document.getElementById('adminToken').value.trim();
       return Object.assign({ 'Content-Type': 'application/json' }, extra || {}, token ? { 'x-admin-token': token } : {});
+    }
+
+    function updateAdminDependentButtons() {
+      const hasToken = document.getElementById('adminToken').value.trim().length > 0;
+      document.getElementById('clearCacheBtn').disabled = !hasToken;
+    }
+
+    async function clearCaches() {
+      const el = document.getElementById('clearCacheResult');
+      if (!document.getElementById('adminToken').value.trim()) {
+        el.innerHTML = '<span class="badge err">Informe o Admin Token primeiro.</span>';
+        return;
+      }
+      el.innerHTML = '<span class="badge">Limpando caches...</span>';
+      try {
+        const res = await fetch('/api/clear-cache', {
+          method: 'POST',
+          headers: adminHeaders(),
+          body: '{}',
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Falha ao limpar caches.');
+        const mb = (data.audioBytesCleared / (1024 * 1024)).toFixed(1);
+        el.innerHTML =
+          '<span class="badge ok">Caches limpos</span> ' +
+          '<span class="badge">' + data.audioFilesCleared + ' áudio(s) / ' + mb + ' MB</span> ' +
+          '<span class="badge">' + data.segmentsCleared + ' segmento(s)</span> ' +
+          '<span class="badge">' + (data.probesCleared + data.audioTrackProbesCleared) + ' probe(s)</span>';
+      } catch (err) {
+        el.innerHTML = '<span class="badge err">' + escapeHtml(err.message) + '</span>';
+      }
     }
 
     async function generateAddonUrl() {
@@ -536,10 +580,15 @@ export function renderConfigureHtml(config: AppConfig, existingConfigToken?: str
 
     const savedAdminToken = localStorage.getItem('audioswapAdminToken');
     if (savedAdminToken) document.getElementById('adminToken').value = savedAdminToken;
+    updateAdminDependentButtons();
+    document.getElementById('adminToken').addEventListener('input', () => {
+      updateAdminDependentButtons();
+    });
     document.getElementById('adminToken').addEventListener('change', (event) => {
       const value = event.target.value.trim();
       if (value) localStorage.setItem('audioswapAdminToken', value);
       else localStorage.removeItem('audioswapAdminToken');
+      updateAdminDependentButtons();
       loadSavedPairs();
     });
 
