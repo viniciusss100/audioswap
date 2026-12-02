@@ -156,6 +156,14 @@ describe('Stremio Audio Swap end-to-end streaming', () => {
     assert.ok(streamBody.streams[1].url.includes('/remux?token='));
   });
 
+  it('serves /configure with the new default audio keywords', async () => {
+    const configureRes = await fetch(`${addonBaseUrl}/configure`);
+    assert.equal(configureRes.status, 200);
+    const html = await configureRes.text();
+    assert.ok(html.includes('value="dublado, pt-br, ptbr, portugues, brazilian"'));
+    assert.ok(!html.includes('value="dub, dublado, pt-br, ptbr, portugues, português, dual"'));
+  });
+
   it('supports HEAD and 206 Partial Content sequential Range requests on /remux without orphan processes', async () => {
     const pairToken = encodeStreamPairToken({
       videoUrl,
