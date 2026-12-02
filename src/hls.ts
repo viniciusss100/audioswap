@@ -92,36 +92,34 @@ export async function handleHlsSegment(
     return;
   }
 
-  const audioStreamIndex = await selectAudioTrackIndex(
-    pair.audioUrl,
-    config,
-    logger,
-    pair.audioHeaders
-  );
-  const localAudioPath = await getLocalAudioPath(pair, config, logger);
-
   // With stream-copied video, `-ss` can only start at a keyframe. Seek the
   // audio to that same keyframe so both streams begin on the same frame; using
   // the nominal boundary for audio leaves a keyframe-sized A/V gap per segment.
+  // Run the keyframe lookup together with the audio probe/extraction so a slow
+  // index read does not delay the segment on top of them.
+  const [audioStreamIndex, localAudioPath, keyframe] = await Promise.all([
+    selectAudioTrackIndex(pair.audioUrl, config, logger, pair.audioHeaders),
+    getLocalAudioPath(pair, config, logger),
+    startSeconds > 0
+      ? findVideoKeyframeAtOrBefore(
+          pair.videoUrl,
+          startSeconds,
+          config,
+          logger,
+          pair.videoHeaders
+        )
+      : Promise.resolve(startSeconds),
+  ]);
+
   let seekSeconds = startSeconds;
-  if (startSeconds > 0) {
-    const keyframe = await findVideoKeyframeAtOrBefore(
-      pair.videoUrl,
+  if (startSeconds > 0 && keyframe >= 0 && startSeconds - keyframe <= segDur) {
+    seekSeconds = keyframe;
+  } else if (startSeconds > 0) {
+    logger.debug('Ignoring distant keyframe for HLS segment', {
+      segment: segmentIndex,
       startSeconds,
-      config,
-      logger,
-      pair.videoHeaders
-    );
-    const delta = startSeconds - keyframe;
-    if (keyframe >= 0 && delta <= segDur) {
-      seekSeconds = keyframe;
-    } else {
-      logger.debug('Ignoring distant keyframe for HLS segment', {
-        segment: segmentIndex,
-        startSeconds,
-        keyframe,
-      });
-    }
+      keyframe,
+    });
   }
 
   const args = buildFfmpegArgs({

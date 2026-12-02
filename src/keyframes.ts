@@ -91,7 +91,7 @@ export async function findVideoKeyframeAtOrBefore(
   if (pending) return pending;
 
   // The index lookup must stay fast: it runs before every segment request.
-  const timeoutMs = Math.min(config.upstreamTimeoutMs, 10_000);
+  const timeoutMs = Math.min(config.upstreamTimeoutMs, 6_000);
   const args = [
     '-v', 'error',
     '-rw_timeout', String(timeoutMs * 1000),

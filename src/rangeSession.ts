@@ -364,27 +364,25 @@ export class RemuxSessionManager {
         res.status(429).json({ error: 'Too many active remux sessions' });
         return;
       }
-      const audioStreamIndex = await selectAudioTrackIndex(
-        pair.audioUrl,
-        this.config,
-        this.logger,
-        pair.audioHeaders
-      );
-      const localAudioPath = await getLocalAudioPath(pair, this.config, this.logger);
       // Same keyframe alignment as HLS: stream-copied video can only start at a
       // keyframe, so seek the audio there too instead of the nominal offset.
+      // Run it alongside the audio probe/extraction to avoid extra latency.
+      const [audioStreamIndex, localAudioPath, keyframe] = await Promise.all([
+        selectAudioTrackIndex(pair.audioUrl, this.config, this.logger, pair.audioHeaders),
+        getLocalAudioPath(pair, this.config, this.logger),
+        startSeconds > 0
+          ? findVideoKeyframeAtOrBefore(
+              pair.videoUrl,
+              startSeconds,
+              this.config,
+              this.logger,
+              pair.videoHeaders
+            )
+          : Promise.resolve(startSeconds),
+      ]);
       let seekSeconds = startSeconds;
-      if (startSeconds > 0) {
-        const keyframe = await findVideoKeyframeAtOrBefore(
-          pair.videoUrl,
-          startSeconds,
-          this.config,
-          this.logger,
-          pair.videoHeaders
-        );
-        if (keyframe >= 0 && startSeconds - keyframe <= 15) {
-          seekSeconds = keyframe;
-        }
+      if (startSeconds > 0 && keyframe >= 0 && startSeconds - keyframe <= 15) {
+        seekSeconds = keyframe;
       }
       session = new RemuxSession(
         sessionKey,
