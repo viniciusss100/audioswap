@@ -82,6 +82,9 @@ export async function findVideoKeyframeAtOrBefore(
 ): Promise<number> {
   const target = Math.max(0, seconds);
   if (target < 0.5) return target;
+  // Only direct HTTP(S) files can be seeked this way. HLS ladders are already
+  // segmented and a non-HTTP source cannot be probed with ffprobe.
+  if (!/^https?:\/\//i.test(url) || /\.m3u8(?:\?|$)/i.test(url)) return target;
 
   const cacheKey = `${url}|${target.toFixed(3)}`;
   const cached = cache.get(cacheKey);
