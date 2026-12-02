@@ -284,6 +284,30 @@ function matchesKeyword(text: string, keyword: string): boolean {
   return new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(normalized)}(?:[^a-z0-9]|$)`, 'i').test(text);
 }
 
+/**
+ * Bad keywords are uploader/release names, so separator and accent variations
+ * must match ("Luan Harper", "Luan-Harper", "LUANHARPER", "dual lat").
+ */
+function normalizeForKeyword(value: string): string {
+  let text = value;
+  try {
+    text = decodeURIComponent(value);
+  } catch {
+    // Keep the raw text when the URL has an invalid escape.
+  }
+  return text
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .replace(/[^a-z0-9]+/g, '');
+}
+
+function matchesBadKeyword(text: string, keyword: string): boolean {
+  const normalizedKeyword = normalizeForKeyword(keyword);
+  if (!normalizedKeyword) return false;
+  return normalizeForKeyword(text).includes(normalizedKeyword);
+}
+
 /** Checks a saved/manual pair against the bad-keyword list. */
 export function pairHasBadKeyword(pair: StreamPairConfig, badKeywords: string[]): boolean {
   if (badKeywords.length === 0) return false;
@@ -297,7 +321,7 @@ export function pairHasBadKeyword(pair: StreamPairConfig, badKeywords: string[])
     .filter((value): value is string => typeof value === 'string' && value.length > 0)
     .join(' ')
     .toLowerCase();
-  return badKeywords.some((keyword) => matchesKeyword(text, keyword));
+  return badKeywords.some((keyword) => matchesBadKeyword(text, keyword));
 }
 
 function resolutionScore(text: string): number {
@@ -465,7 +489,7 @@ export function scoreUpstreamStream(
   const portugueseAudio = brazilianAudio || portugalAudio || declared.pt;
   const keywordHits = keywords.filter((keyword) => text.includes(keyword.toLowerCase())).length;
   const badText = badKeywordText(stream);
-  const badKeywordHits = badKeywords.filter((keyword) => matchesKeyword(badText, keyword)).length;
+  const badKeywordHits = badKeywords.filter((keyword) => matchesBadKeyword(badText, keyword)).length;
   const prefersBrazilian = keywords.some((keyword) =>
     /pt[- ]?br|ptbr|dublado|nacional|brasil|brazil/i.test(keyword)
   );

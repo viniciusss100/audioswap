@@ -392,6 +392,18 @@ describe('default audio keywords', () => {
 
 
 describe('bad keyword avoidance', () => {
+  it('matches bad uploaders across spaces, dots and dashes', () => {
+    for (const filename of [
+      'Movie.1080p.Luan Harper.mkv',
+      'Movie.1080p.Luan-Harper.mkv',
+      'Movie.1080p.LUANHARPER.mkv',
+      'Movie.1080p.Dual Lat.mkv',
+    ]) {
+      const score = scoreUpstreamStream(stream('x', filename, 3), DEFAULT_AUDIO_KEYWORDS);
+      assert.ok(score.badKeywordHits > 0, filename);
+    }
+  });
+
   it('detects a bad uploader that appears only in the resolver URL', () => {
     const withBadUrl = stream('clean-name', 'Movie.2160p.REMUX.ENG.mkv', 50);
     withBadUrl.url = 'https://debrid.example/luanharper/Movie.2160p.REMUX.ENG.mkv';
