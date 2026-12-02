@@ -15,3 +15,11 @@ describe('bad keyword configuration', () => {
     ]);
   });
 });
+
+
+describe('dubbed option limit', () => {
+  it('defaults to 12 and reads MAX_DUB_PAIRS', () => {
+    assert.equal(loadConfig({}).maxDubPairs, 12);
+    assert.equal(loadConfig({ MAX_DUB_PAIRS: '5' }).maxDubPairs, 5);
+  });
+});

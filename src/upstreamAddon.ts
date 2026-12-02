@@ -154,11 +154,10 @@ const AUDIO_TAG_RE =
   /\b(dub|dublado|dubbed|dual|duplo|pt[- ]?br|ptbr|portugues|português|nacional|brazilian|latam|latino|espanol|espanhol)\b/i;
 const BRAZIL_AUDIO_RE = /🇧🇷|pt[- ]?br|ptbr|dublado|nacional|brasil|brazil|brazilian/i;
 const PORTUGAL_AUDIO_RE = /🇵🇹|pt[- ]?pt|ptpt/i;
-// Bare "dual" only says the file has two audio tracks. A suffix such as
-// "dual-audio", "dual-ptbr" or "dual-br" is a strong PT-BR hint; combine it
-// with the language metadata when the add-on provides it.
+// Bare "dual" only says the file has two audio tracks, and "dual-audio"
+// alone does NOT prove the language. Only a PT/BR suffix counts as evidence.
 const DUAL_LANGUAGE_RE =
-  /\bdual[\s._-]+(?:pt[- ]?br|ptbr|por[- ]?br|br|brasil|brazil|portugues|português|dub|dublado|audio|áudio)\b/i;
+  /\bdual[\s._-]+(?:pt[- ]?br|ptbr|por[- ]?br|br|brasil|brazil|portugues|português|dub|dublado)\b/i;
 const DUAL_VARIANT_RE = /\bdual[._-]+(?!\d|mkv\b|mp4\b|avi\b|mov\b|ts\b|m2ts\b|webm\b|flv\b|wmv\b|mpg\b|mpeg\b|\d{3,4}p\b|4k\b|hdr\b|hevc\b|h265\b|h264\b|x264\b|x265\b)[a-z0-9]/i;
 const NON_BR_LANGUAGE_RE =
   /\b(eng|english|spa|spanish|espanol|español|latino|latam|lat|fra|fre|french|francais|deu|ger|german|deutsch|ita|italian|italiano|jpn|jap|japanese|japones|kor|korean|coreano|rus|russian|russo)\b/i;
@@ -378,7 +377,7 @@ function releaseSourceLabel(text: string): string {
   return '';
 }
 
-function releaseGroupFromText(text: string): string {
+function releaseGroupFromText(text: string, filename?: string): string {
   const tag = /🏷️\s*([^\n]+)/i.exec(text);
   if (tag) {
     const raw = tag[1].split(
@@ -387,7 +386,9 @@ function releaseGroupFromText(text: string): string {
     const normalized = normalizeReleaseGroup(raw);
     if (normalized) return normalized;
   }
-  const suffix = /-([a-z0-9.]+)\.(?:mkv|mp4|avi|mov|ts|m2ts)$/i.exec(text);
+  // Metadata appended after the filename (e.g. audioLanguages) must not hide
+  // the release group suffix.
+  const suffix = /-([a-z0-9.]+)\.(?:mkv|mp4|avi|mov|ts|m2ts)$/i.exec(filename || text);
   return suffix ? normalizeReleaseGroup(suffix[1]) : '';
 }
 
@@ -396,12 +397,12 @@ function releaseEdition(text: string): string {
   return match ? match[1].toLowerCase().replace(/[^a-z]/g, '') : '';
 }
 
-function buildReleaseMeta(text: string, resolutionRank: number): ReleaseMeta {
+function buildReleaseMeta(text: string, resolutionRank: number, filename?: string): ReleaseMeta {
   const duration = parseDurationInfo(text);
   return {
     resolutionRank,
     sourceLabel: releaseSourceLabel(text),
-    releaseGroup: releaseGroupFromText(text),
+    releaseGroup: releaseGroupFromText(text, filename),
     durationSeconds: duration.seconds,
     durationPrecise: duration.precise,
     edition: releaseEdition(text),
@@ -445,8 +446,8 @@ export interface StreamScore {
   release: ReleaseMeta;
   isBrazilianGroup: boolean;
   badKeywordHits: number;
-  /** The release carries a Portuguese audio track (BR or PT). */
-  portugueseAudio: boolean;
+  /** Validated PT-BR evidence: add-on language metadata, keywords or BR group. */
+  ptBrAudio: boolean;
   /** Higher is better for the video role. */
   videoScore: number;
   /** Higher is better for the audio role: dub tag + small/1080p file + BR group. */
@@ -479,14 +480,10 @@ export function scoreUpstreamStream(
   const declared = declaredLanguages(stream, text);
   const dualVariant = DUAL_VARIANT_RE.test(text);
   const brazilianAudio =
-    BRAZIL_AUDIO_RE.test(text) ||
-    DUAL_LANGUAGE_RE.test(text) ||
-    (dualVariant && !NON_BR_LANGUAGE_RE.test(text)) ||
-    declared.ptBr;
+    BRAZIL_AUDIO_RE.test(text) || DUAL_LANGUAGE_RE.test(text) || declared.ptBr;
   const portugalAudio = PORTUGAL_AUDIO_RE.test(text) || declared.ptPt;
   const hasAudioTag =
     AUDIO_TAG_RE.test(text) || brazilianAudio || portugalAudio || dualVariant || declared.pt;
-  const portugueseAudio = brazilianAudio || portugalAudio || declared.pt;
   const keywordHits = keywords.filter((keyword) => text.includes(keyword.toLowerCase())).length;
   const badText = badKeywordText(stream);
   const badKeywordHits = badKeywords.filter((keyword) => matchesBadKeyword(badText, keyword)).length;
@@ -500,8 +497,15 @@ export function scoreUpstreamStream(
       : declared.pt
         ? 10
         : 0;
-  const release = buildReleaseMeta(text, resolutionRank);
+  const release = buildReleaseMeta(text, resolutionRank, meta.filename);
   const isBrazilianGroup = isBrazilianReleaseGroup(release.releaseGroup);
+  // Validation: a dubbed source must have real PT-BR evidence. Add-on
+  // language metadata, explicit keywords/flags and Brazilian release groups
+  // all add up; "dual-audio" or generic Portuguese alone is not enough.
+  const ptBrAudio =
+    declared.ptBr ||
+    (brazilianAudio && !portugalAudio) ||
+    (isBrazilianGroup && (declared.pt || hasAudioTag));
 
   const sizeBonus = sizeGb > 0 ? Math.min(12, Math.log10(Math.max(sizeGb, 0.1)) * 3) : 0;
   // Ad-injected / mangled releases lose most of their score and are skipped
@@ -518,7 +522,8 @@ export function scoreUpstreamStream(
     audioResolutionBonus +
     sourceRank * 0.5 -
     Math.min(sizeGb, 60) * 1.0 +
-    languageScore -
+    languageScore +
+    (ptBrAudio ? 60 : 0) -
     badPenalty;
 
   return {
@@ -533,7 +538,7 @@ export function scoreUpstreamStream(
     release,
     isBrazilianGroup,
     badKeywordHits,
-    portugueseAudio,
+    ptBrAudio,
     videoScore,
     audioScore,
   };
@@ -622,15 +627,15 @@ export function matchesRequestedEpisode(stream: UpstreamStremioStream, contentId
  * - Video candidates are ranked by resolution/source quality.
  * - Audio candidates are ranked by sync, dub tag, Brazilian group and size.
  * - Combination order is scored, with a cap of 2 pairs per source to keep variety.
- * - Default maxPairs is 3 dubbed alternatives. Original-audio options are
- *   built separately by buildOriginalPairs (up to 2).
+ * - Default maxPairs is 12 dubbed alternatives; every audio source must pass
+ *   PT-BR validation. There are no original-only stream options.
  */
 export function autoPairStreams(
   primaryStreams: UpstreamStremioStream[],
   secondaryAudioStreams: UpstreamStremioStream[] | null,
   options: AutoPairOptions
 ): StreamPairConfig[] {
-  const maxPairs = Math.max(1, options.maxPairs ?? 3);
+  const maxPairs = Math.max(1, options.maxPairs ?? 12);
   const keywords =
     options.audioKeywords && options.audioKeywords.length > 0
       ? options.audioKeywords
@@ -712,8 +717,11 @@ export function autoPairStreams(
     const tagged = rankedAudio.filter((item) => item.score.hasAudioTag || item.score.keywordHits > 0);
     audioCandidates = mergeAudioPool(tagged.length > 0 ? tagged : rankedAudio, 14, 6);
   }
-  // Hard exclusion of ad-injected/mangled audio sources.
-  audioCandidates = audioCandidates.filter((item) => item.score.badKeywordHits === 0);
+  // Only validated PT-BR sources can be used as the dubbed audio. Anything
+  // with only a foreign-language track must not appear as a "dublado" option.
+  audioCandidates = audioCandidates.filter(
+    (item) => item.score.badKeywordHits === 0 && item.score.ptBrAudio
+  );
 
   const combos: Array<{ video: RankedStream; audio: RankedStream; combined: number }> = [];
   for (const video of videoCandidates) {
@@ -728,7 +736,7 @@ export function autoPairStreams(
         videoUrl === audioUrl ||
         (Boolean(videoHash) && videoHash === audio.stream.behaviorHints?.videoHash) ||
         (video.score.filename === audio.score.filename && video.score.size === audio.score.size);
-      if (sameRelease && !(isMultiAudioStream(video.stream) && video.score.portugueseAudio)) continue;
+      if (sameRelease && !(isMultiAudioStream(video.stream) && video.score.ptBrAudio)) continue;
 
       // Sync first: same duration/edition/source beats a smaller but different cut.
       // BR groups are only a small tiebreaker when the cut matches; if no compatible
@@ -814,83 +822,5 @@ export function autoPairStreams(
     }
   }
 
-  return pairs;
-}
-
-export interface OriginalPairOptions {
-  keywords?: string[];
-  badKeywords?: string[];
-  maxOriginal?: number;
-  format: OutputFormat;
-  contentId?: string;
-}
-
-/**
- * Builds the original-language options (the release's own audio track).
- * They are independent from the dubbed pairs: even when no compatible dub is
- * found, the user still gets the best video releases with their native audio.
- */
-export function buildOriginalPairs(
-  primaryStreams: UpstreamStremioStream[],
-  options: OriginalPairOptions
-): StreamPairConfig[] {
-  const maxOriginal = Math.max(0, options.maxOriginal ?? 2);
-  if (maxOriginal === 0) return [];
-  const keywords =
-    options.keywords && options.keywords.length > 0 ? options.keywords : DEFAULT_AUDIO_KEYWORDS;
-  const badKeywords =
-    options.badKeywords && options.badKeywords.length > 0
-      ? options.badKeywords
-      : DEFAULT_BAD_KEYWORDS;
-
-  const targetEpisode = parseEpisodeId(options.contentId);
-  let filtered = primaryStreams;
-  if (targetEpisode) {
-    const byEpisode = primaryStreams.filter((stream) =>
-      matchesRequestedEpisode(stream, options.contentId)
-    );
-    if (byEpisode.length > 0) filtered = byEpisode;
-  }
-
-  const ranked = rankStreams(filtered, keywords, 'video', badKeywords);
-  const nonBrazilian = ranked.filter((item) => !item.score.isBrazilianGroup);
-  const base = nonBrazilian.length > 0 ? nonBrazilian : ranked;
-  const pool = base.filter((item) => item.score.badKeywordHits === 0);
-
-  // "Original language" means the release's own audio, so skip releases whose
-  // name/metadata clearly says they are a PT-BR dub. If every candidate is a
-  // dub, keep them (playing their own audio is still a usable alternative).
-  const isClearlyDubbed = (item: RankedStream): boolean => {
-    const text = streamText(item.stream);
-    const declared = declaredLanguages(item.stream, text);
-    const hasDual = /\bdual\b/i.test(text);
-    // A single-language dub ("DUBLADO", "PT-BR" without DUAL) has no original
-    // track. A dual release keeps the original track, so it can still be used.
-    if (/\b(dublado|dubbed)\b/i.test(text) && !hasDual) return true;
-    if (!hasDual && BRAZIL_AUDIO_RE.test(text)) return true;
-    if (declared.ptBr && !declared.nonPt) return true;
-    return false;
-  };
-  const originalOnly = pool.filter((item) => !isClearlyDubbed(item));
-  const originalPool = originalOnly.length > 0 ? originalOnly : pool;
-
-  const pairs: StreamPairConfig[] = [];
-  const seen = new Set<string>();
-  for (const video of originalPool) {
-    if (pairs.length >= maxOriginal) break;
-    const videoUrl = video.stream.url!;
-    if (seen.has(videoUrl)) continue;
-    seen.add(videoUrl);
-    pairs.push({
-      videoUrl,
-      audioUrl: videoUrl,
-      audioMode: 'original',
-      format: options.format,
-      audioOffsetMs: 0,
-      videoFilename: video.score.filename,
-      videoSize: video.score.size,
-      videoHeaders: video.stream.behaviorHints?.proxyHeaders?.request,
-    });
-  }
   return pairs;
 }

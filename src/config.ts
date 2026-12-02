@@ -23,6 +23,8 @@ export interface AppConfig {
   defaultAudioMode: AudioMode;
   /** Uploader/release terms that indicate ads or unsafe audio sync. */
   badKeywords: string[];
+  /** Maximum number of dubbed PT-BR stream options. */
+  maxDubPairs: number;
   userAgent: string;
   storePath: string;
   upstreamManifestUrl?: string;
@@ -95,6 +97,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     defaultFormat: parseOutputFormat(env.DEFAULT_FORMAT),
     defaultAudioMode: parseAudioMode(env.DEFAULT_AUDIO_MODE),
     badKeywords: parseKeywordList(env.BAD_KEYWORDS, DEFAULT_BAD_KEYWORDS),
+    maxDubPairs: parsePositiveInt(env.MAX_DUB_PAIRS, 12),
     userAgent:
       env.USER_AGENT ||
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',

@@ -6,7 +6,7 @@ import type { StreamPairConfig, StremioManifest, StremioStream } from './types.j
 export function buildManifest(): StremioManifest {
   return {
     id: 'community.audioswap.remux',
-    version: '1.5.6',
+    version: '1.6.0',
     name: 'audioswap',
     description:
       'Substitui ou injeta faixa de áudio combinando streams de um add-on Stremio sob demanda via HTTP Range requests e FFmpeg.',
@@ -48,14 +48,11 @@ export function buildStreamsForPairs(
 ): StremioStream[] {
   const streams: StremioStream[] = [];
   const seenUrls = new Set<string>();
-  let originals = 0;
-  let dubs = 0;
 
   for (const pair of pairs) {
-    const isOriginal = pair.audioMode === 'original';
-    // At most 2 original-language options and 3 dubbed alternatives.
-    if (isOriginal && originals >= 2) continue;
-    if (!isOriginal && dubs >= 3) continue;
+    // The release's own audio is only a video source. Stream options are
+    // always the PT-BR dubbed version of that video.
+    if (pair.audioMode === 'original') continue;
 
     const token = encodeStreamPairToken(pair);
     const hlsUrl = `${baseUrl}/hls/${encodeURIComponent(token)}/playlist.m3u8`;
@@ -64,34 +61,14 @@ export function buildStreamsForPairs(
 
     const headerLine = pair.title ? `📌 ${pair.title}\n` : '';
     const videoLine = sourceLine('🎬', pair.videoFilename, pair.videoSize, pair.videoUrl);
-    const videoSizeLabel = displaySize(pair.videoSize);
-    const summary = isOriginal
-      ? videoSizeLabel === '—'
-        ? 'tamanho ?'
-        : videoSizeLabel
-      : sizeSummary(pair);
-
-    if (isOriginal) {
-      streams.push({
-        name: `🎬 Original (idioma da fonte) · ${summary}`,
-        title: `${headerLine}${videoLine}\n⚙️ Áudio original · HLS (seek nativo)`,
-        url: hlsUrl,
-        behaviorHints: {
-          notWebReady: false,
-          bingeGroup: 'audioswap-hls-original',
-        },
-      });
-      originals += 1;
-      continue;
-    }
-
     const sameSource = pair.videoUrl === pair.audioUrl;
     const audioLine = sameSource
       ? '🔊 mesma release · faixa PT-BR'
       : sourceLine('🔊', pair.audioFilename, pair.audioSize, pair.audioUrl);
     const offsetPart = pair.audioOffsetMs !== 0 ? ` · sync ${pair.audioOffsetMs}ms` : '';
+
     streams.push({
-      name: `🔄 Dublado PT-BR · ${summary}`,
+      name: `🔄 Dublado PT-BR · ${sizeSummary(pair)}`,
       title: `${headerLine}${videoLine}\n${audioLine}\n⚙️ ${modeLabel(pair.audioMode)} · HLS (seek nativo)${offsetPart}`,
       url: hlsUrl,
       behaviorHints: {
@@ -99,7 +76,6 @@ export function buildStreamsForPairs(
         bingeGroup: `audioswap-hls-dub-${pair.audioMode}`,
       },
     });
-    dubs += 1;
   }
 
   return streams;

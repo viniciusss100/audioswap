@@ -108,7 +108,7 @@ describe('stream title formatting', () => {
     assert.equal(streams[0].behaviorHints?.bingeGroup, 'audioswap-hls-dub-replace');
   });
 
-  it('labels original-audio options and only offers HLS', () => {
+  it('omits original-audio pairs (video source only)', () => {
     const pair: StreamPairConfig = {
       videoUrl: 'https://x.example/Movie.2160p.mkv',
       audioUrl: 'https://x.example/Movie.2160p.mkv',
@@ -119,23 +119,11 @@ describe('stream title formatting', () => {
       videoSize: '24.50 GB',
     };
 
-    const streams = buildStreamsForPairs([pair], 'https://addon.example');
-    assert.equal(streams.length, 1);
-    assert.ok(streams[0].name.startsWith('🎬 Original (idioma da fonte) · 24.50 GB'));
-    assert.ok(streams[0].title.includes('Áudio original'));
-    assert.equal(streams[0].behaviorHints?.bingeGroup, 'audioswap-hls-original');
-    assert.ok(streams[0].url.includes('/hls/'));
+    assert.equal(buildStreamsForPairs([pair], 'https://addon.example').length, 0);
   });
 
-  it('caps the list at 2 originals and 3 dubbed options', () => {
-    const originals: StreamPairConfig[] = [0, 1, 2].map((index) => ({
-      videoUrl: `https://x.example/original-${index}.mkv`,
-      audioUrl: `https://x.example/original-${index}.mkv`,
-      audioMode: 'original',
-      format: 'fmp4',
-      audioOffsetMs: 0,
-    }));
-    const dubs: StreamPairConfig[] = [0, 1, 2, 3].map((index) => ({
+  it('includes every dubbed option and no original-only cap', () => {
+    const dubs: StreamPairConfig[] = [0, 1, 2, 3, 4].map((index) => ({
       videoUrl: `https://x.example/video-${index}.mkv`,
       audioUrl: `https://x.example/dub-${index}.mkv`,
       audioMode: 'replace',
@@ -143,10 +131,9 @@ describe('stream title formatting', () => {
       audioOffsetMs: 0,
     }));
 
-    const streams = buildStreamsForPairs([...originals, ...dubs], 'https://addon.example');
+    const streams = buildStreamsForPairs(dubs, 'https://addon.example');
     assert.equal(streams.length, 5);
-    assert.equal(streams.filter((stream) => stream.name.startsWith('🎬 Original')).length, 2);
-    assert.equal(streams.filter((stream) => stream.name.startsWith('🔄 Dublado PT-BR')).length, 3);
+    assert.ok(streams.every((stream) => stream.name.startsWith('🔄 Dublado PT-BR')));
   });
 
   it('deduplicates identical pairs', () => {

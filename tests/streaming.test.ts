@@ -151,8 +151,8 @@ describe('Stremio Audio Swap end-to-end streaming', () => {
     const streamRes = await fetch(`${addonBaseUrl}/${cfgToken}/stream/movie/tt1234567.json`);
     assert.equal(streamRes.status, 200);
     const streamBody = (await streamRes.json()) as { streams: Array<{ url: string }> };
-    assert.equal(streamBody.streams.length, 2);
-    assert.ok(streamBody.streams.every((stream) => stream.url.includes('/hls/')));
+    assert.equal(streamBody.streams.length, 1);
+    assert.ok(streamBody.streams[0].url.includes('/hls/'));
     assert.ok(!streamBody.streams.some((stream) => stream.url.includes('/remux?token=')));
   });
 
@@ -381,13 +381,11 @@ describe('Stremio Audio Swap end-to-end streaming', () => {
       const res = await fetch(`${addonBaseUrl}/${cfgToken}/stream/movie/tt0133093.json`);
       assert.equal(res.status, 200);
       const body = (await res.json()) as { streams: Array<{ name: string; title: string; url: string }> };
-      assert.equal(body.streams.length, 2);
-      // Dubbed option first, original-language option second. No fMP4.
+      // Only the validated PT-BR dubbed option is advertised. No fMP4, no original-only.
+      assert.equal(body.streams.length, 1);
       assert.ok(body.streams[0].name.includes('Dublado PT-BR'));
       assert.ok(body.streams[0].title.includes('🔊 2.1 GB · Movie.1080p.DUBLADO.PT-BR.mp4'));
-      assert.ok(body.streams[1].name.includes('Original'));
-      assert.ok(body.streams[1].title.includes('🎬 24.50 GB · Movie.2160p.REMUX.ENG.mkv'));
-      assert.ok(body.streams[1].title.includes('Áudio original'));
+      assert.ok(!body.streams.some((stream) => stream.name.includes('Original')));
       assert.ok(body.streams.every((stream) => stream.url.includes('/hls/')));
 
       // Even with defaultAudioMode=original, the list must keep the dubbed
@@ -400,9 +398,8 @@ describe('Stremio Audio Swap end-to-end streaming', () => {
       });
       const mixedRes = await fetch(`${addonBaseUrl}/${originalCfg}/stream/movie/tt0133093.json`);
       const mixedBody = (await mixedRes.json()) as { streams: Array<{ name: string }> };
-      assert.equal(mixedBody.streams.length, 2);
+      assert.equal(mixedBody.streams.length, 1);
       assert.ok(mixedBody.streams[0].name.includes('Dublado PT-BR'));
-      assert.ok(mixedBody.streams[1].name.includes('Original'));
 
       // Also test saving a pair via /api/pairs and retrieving it on /stream/movie/tt9999999.json
       const saveRes = await fetch(`${addonBaseUrl}/api/pairs`, {
@@ -420,7 +417,7 @@ describe('Stremio Audio Swap end-to-end streaming', () => {
       const savedStreamRes = await fetch(`${addonBaseUrl}/stream/movie/tt9999999.json`);
       assert.equal(savedStreamRes.status, 200);
       const savedBody = (await savedStreamRes.json()) as { streams: Array<{ title: string }> };
-      assert.equal(savedBody.streams.length, 2);
+      assert.equal(savedBody.streams.length, 1);
       assert.ok(savedBody.streams[0].title.includes('Salvo Manualmente'));
     } finally {
       await new Promise<void>((r) => mockUpstreamAddon.close(() => r()));

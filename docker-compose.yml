@@ -36,6 +36,7 @@ services:
       - HLS_SEGMENT_CACHE_TTL_MS=${HLS_SEGMENT_CACHE_TTL_MS:-600000}
       - DEFAULT_FORMAT=${DEFAULT_FORMAT:-fmp4}
       - DEFAULT_AUDIO_MODE=${DEFAULT_AUDIO_MODE:-replace}
+      - MAX_DUB_PAIRS=${MAX_DUB_PAIRS:-12}
       - BAD_KEYWORDS=${BAD_KEYWORDS:-luanharper,hditunes,dual-lat}
     networks:
       proxy:

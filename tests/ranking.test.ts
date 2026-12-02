@@ -5,7 +5,6 @@ import {
   DEFAULT_AUDIO_KEYWORDS,
   DEFAULT_BAD_KEYWORDS,
   autoPairStreams,
-  buildOriginalPairs,
   declaredLanguages,
   matchesRequestedEpisode,
   pairHasBadKeyword,
@@ -178,7 +177,7 @@ describe('stream ranking', () => {
     assert.ok(pairs.some((pair) => pair.videoUrl === secondary1080.url));
   });
 
-  it('keeps the pair list short (default 3) even with many candidates', () => {
+  it('includes many dubbed options (default 12) when available', () => {
     const streams: UpstreamStremioStream[] = [];
     for (let i = 0; i < 5; i += 1) {
       streams.push(stream(`video-${i}`, `Movie.${2000 + i}.2160p.REMUX.mkv`, 40 + i));
@@ -190,7 +189,7 @@ describe('stream ranking', () => {
       audioOffsetMs: 0,
       audioKeywords: KEYWORDS,
     });
-    assert.equal(pairs.length, 3);
+    assert.equal(pairs.length, 12);
   });
 
   it('uses a secondary audio add-on and keeps separate streams', () => {
@@ -428,12 +427,13 @@ describe('bad keyword avoidance', () => {
 describe('audio language detection', () => {
   const keywords = DEFAULT_AUDIO_KEYWORDS;
 
-  it('treats dual-* as a strong PT-BR hint but bare dual as ambiguous', () => {
+  it('treats dual-ptbr as PT-BR but bare dual and dual-audio as ambiguous', () => {
     const suffix = scoreUpstreamStream(stream('a', 'Movie.1080p.DUAL-PTBR.mkv', 3), keywords);
     const audio = scoreUpstreamStream(stream('b', 'Movie.1080p.DUAL-AUDIO.mkv', 3), keywords);
     const bare = scoreUpstreamStream(stream('c', 'Movie.1080p.DUAL.mkv', 3), keywords);
     assert.ok(suffix.audioScore > bare.audioScore);
-    assert.ok(audio.audioScore > bare.audioScore);
+    assert.equal(audio.ptBrAudio, false);
+    assert.equal(bare.ptBrAudio, false);
   });
 
   it('reads Portuguese from the add-on language metadata', () => {
@@ -464,32 +464,53 @@ describe('audio language detection', () => {
   });
 });
 
-describe('original-language options', () => {
-  it('keeps dual releases as original candidates but excludes dub-only ones', () => {
-    const streams = [
-      stream('dual', 'Movie.2160p.REMUX.DUAL-PTBR.mkv', 60),
-      stream('dub', 'Movie.1080p.DUBLADO.PT-BR.mkv', 8),
-    ];
-    const originals = buildOriginalPairs(streams, { maxOriginal: 2, format: 'fmp4' });
-    assert.deepEqual(
-      originals.map((pair) => pair.videoFilename),
-      ['Movie.2160p.REMUX.DUAL-PTBR.mkv']
-    );
+describe('PT-BR audio validation', () => {
+  it('rejects a dual-audio source with no Portuguese evidence', () => {
+    const unknown = stream('unknown', 'Movie.1080p.DUAL-AUDIO.mkv', 3);
+    const score = scoreUpstreamStream(unknown, DEFAULT_AUDIO_KEYWORDS);
+    assert.equal(score.ptBrAudio, false);
+    const video = stream('video', 'Movie.2160p.REMUX.ENG.mkv', 60);
+    const pairs = autoPairStreams([video, unknown], null, {
+      audioMode: 'replace',
+      format: 'fmp4',
+      audioOffsetMs: 0,
+    });
+    assert.equal(pairs.length, 0);
   });
 
-  it('excludes clearly dubbed releases and keeps up to 2 originals', () => {
+  it('accepts PT-BR evidence from keywords, add-on metadata and BR groups', () => {
+    const keyword = scoreUpstreamStream(
+      stream('kw', 'Movie.1080p.DUBLADO.PT-BR.mkv', 3),
+      DEFAULT_AUDIO_KEYWORDS
+    );
+    assert.equal(keyword.ptBrAudio, true);
+
+    const meta = stream('meta', 'Movie.1080p.WEB-DL.mkv', 3);
+    meta.behaviorHints!.audioLanguages = ['pt-BR', 'eng'];
+    assert.equal(scoreUpstreamStream(meta, DEFAULT_AUDIO_KEYWORDS).ptBrAudio, true);
+
+    const brGroup = stream('br', 'Movie.1080p.WEB-DL-bioma.mkv', 3);
+    Object.assign(brGroup, { languages: ['por'] });
+    assert.equal(scoreUpstreamStream(brGroup, DEFAULT_AUDIO_KEYWORDS).ptBrAudio, true);
+  });
+
+  it('includes more than three dubbed options when available', () => {
     const streams = [
-      stream('orig1', 'Movie.2160p.REMUX.ENG.mkv', 60),
-      stream('orig2', 'Movie.1080p.WEB-DL.ENG.mkv', 8),
-      stream('dub1', 'Movie.1080p.DUBLADO.PT-BR.mkv', 3),
+      ...[0, 1, 2, 3].map((index) =>
+        stream(`v${index}`, `Movie.2160p.REMUX.ENG-${index}.mkv`, 60)
+      ),
+      ...[0, 1, 2, 3].map((index) =>
+        stream(`a${index}`, `Movie.1080p.DUBLADO.PT-BR-${index}.mkv`, 3)
+      ),
     ];
-    const originals = buildOriginalPairs(streams, { maxOriginal: 2, format: 'fmp4' });
-    assert.equal(originals.length, 2);
-    assert.ok(originals.every((pair) => pair.audioMode === 'original'));
-    assert.ok(!originals.some((pair) => pair.videoFilename?.includes('DUBLADO')));
+    const pairs = autoPairStreams(streams, null, {
+      audioMode: 'replace',
+      format: 'fmp4',
+      audioOffsetMs: 0,
+    });
+    assert.ok(pairs.length >= 4, `expected at least 4 dubs, got ${pairs.length}`);
   });
 });
-
 
 describe('saved pair bad keywords', () => {
   it('detects bad terms in the URL or filename of a saved pair', () => {

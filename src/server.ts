@@ -26,36 +26,10 @@ import { buildManifest, buildStreamsForPairs, renderConfigureHtml } from './stre
 import type { AddonUserConfig, StreamPairConfig } from './types.js';
 import {
   autoPairStreams,
-  buildOriginalPairs,
   fetchUpstreamStreams,
   normalizeManifestBaseUrl,
   pairHasBadKeyword,
 } from './upstreamAddon.js';
-
-/**
- * Derives original-audio options from explicit/saved pairs: the same video
- * URL played with its own audio. This keeps the 2 original + 3 dubbed layout
- * even when the user configured manual pairs instead of an upstream add-on.
- */
-function originalsFromPairs(pairs: StreamPairConfig[], max: number): StreamPairConfig[] {
-  const result: StreamPairConfig[] = [];
-  const seen = new Set<string>();
-  for (const pair of pairs) {
-    if (result.length >= max) break;
-    if (seen.has(pair.videoUrl)) continue;
-    seen.add(pair.videoUrl);
-    result.push({
-      ...pair,
-      id: undefined,
-      audioUrl: pair.videoUrl,
-      audioMode: 'original',
-      audioOffsetMs: 0,
-      audioFilename: undefined,
-      audioSize: undefined,
-    });
-  }
-  return result;
-}
 
 function resolvePairFromRequest(
   req: Request,
@@ -514,15 +488,6 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
       badKeywords,
       contentId: id,
     });
-    const originals = buildOriginalPairs(primary, {
-      keywords: decodedConfig?.audioKeywords,
-      badKeywords,
-      maxOriginal: 2,
-      format: requestedFormat,
-      contentId: id,
-    });
-    const allPairs = [...originals, ...pairs];
-
     res.json({
       type,
       id,
@@ -540,7 +505,7 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
       },
       keywords: decodedConfig?.audioKeywords || null,
       badKeywords: badKeywords.length > 0 ? badKeywords : null,
-      pairs: allPairs.map((pair) => ({
+      pairs: pairs.map((pair) => ({
         video: pair.videoFilename,
         audio: pair.audioFilename,
         audioSize: pair.audioSize,
@@ -649,7 +614,6 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
 
     // 3. Query upstream Stremio add-on(s) dynamically when Stremio/Nuvio searches
     const upstreamUrl = decodedConfig?.upstreamManifestUrl || config.upstreamManifestUrl;
-    let upstreamOriginals: StreamPairConfig[] = [];
     if (upstreamUrl) {
       const secondaryStartedAt = Date.now();
       let [primaryStreams, secondaryAudioStreams] = await Promise.all([
@@ -678,7 +642,8 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
       }
 
       const requestedMode = decodedConfig?.defaultAudioMode || config.defaultAudioMode;
-      // The list always offers both: 2 original-language options + 3 dubbed.
+      // Only dubbed PT-BR options are offered; the original release serves as
+      // the video source, not as a separate stream.
       const dubbedMode = requestedMode === 'original' ? 'replace' : requestedMode;
       const requestedFormat = decodedConfig?.defaultFormat || config.defaultFormat;
       const autoPaired = autoPairStreams(primaryStreams, secondaryAudioStreams, {
@@ -687,14 +652,7 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
         audioOffsetMs: decodedConfig?.defaultAudioOffsetMs || 0,
         audioKeywords: decodedConfig?.audioKeywords,
         badKeywords: effectiveBadKeywords,
-        contentId: id,
-      });
-      // Up to 2 original-language options, independent from the dubbed pairs.
-      upstreamOriginals = buildOriginalPairs(primaryStreams, {
-        keywords: decodedConfig?.audioKeywords,
-        badKeywords: effectiveBadKeywords,
-        maxOriginal: 2,
-        format: requestedFormat,
+        maxPairs: config.maxDubPairs,
         contentId: id,
       });
       logger.info('Upstream streams fetched', {
@@ -705,7 +663,6 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
         primaryCount: primaryStreams.length,
         secondaryCount: secondaryAudioStreams?.length ?? 0,
         autoPairs: autoPaired.length,
-        originalPairs: upstreamOriginals.length,
       });
       pairs.push(...autoPaired);
     }
@@ -716,23 +673,10 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
       pairs.push(queryPair);
     }
 
+    // Only PT-BR validated dubbed pairs become stream options. Any saved
+    // "original" pair is used as a video source only and is not advertised.
     const dubbedPairs = pairs.filter((pair) => pair.audioMode !== 'original');
-    const explicitOriginals = pairs.filter((pair) => pair.audioMode === 'original');
-    const derivedOriginals = originalsFromPairs(dubbedPairs, 2);
-
-    // Deduplicate original options (upstream-ranked first, then explicit/derived).
-    const originals: StreamPairConfig[] = [];
-    const seenOriginalVideos = new Set<string>();
-    for (const candidate of [...upstreamOriginals, ...explicitOriginals, ...derivedOriginals]) {
-      if (originals.length >= 2) break;
-      if (seenOriginalVideos.has(candidate.videoUrl)) continue;
-      seenOriginalVideos.add(candidate.videoUrl);
-      originals.push(candidate);
-    }
-
-    // Dubbed alternatives first (the add-on's main use), originals after.
-    const orderedPairs = [...dubbedPairs, ...originals];
-    const filteredPairs = orderedPairs.filter(
+    const filteredPairs = dubbedPairs.filter(
       (pair) => !pairHasBadKeyword(pair, effectiveBadKeywords)
     );
     const streams = buildStreamsForPairs(filteredPairs, baseUrl);
@@ -740,10 +684,8 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
       type,
       id,
       upstreamConfigured: Boolean(upstreamUrl),
-      rawPairs: orderedPairs.length,
-      dubbed: dubbedPairs.length,
-      originals: originals.length,
-      badPairsFiltered: orderedPairs.length - filteredPairs.length,
+      rawPairs: dubbedPairs.length,
+      badPairsFiltered: dubbedPairs.length - filteredPairs.length,
       streams: streams.length,
     });
     res.set('Cache-Control', 'no-store').json({ streams });

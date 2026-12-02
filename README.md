@@ -19,18 +19,14 @@ Add-on compatível com o protocolo **Stremio** e clientes como **Nuvio (ExoPlaye
 
 ## Formatação dos streams no Stremio/Nuvio
 
-A lista do Stremio/Nuvio agora é **só HLS** (o fMP4 progressivo não permite avançar/retroceder e foi removido das opções). Cada título mostra até **2 releases em idioma original** + até **3 alternativas dubladas**:
+A lista do Stremio/Nuvio é **só HLS** (o fMP4 progressivo não permite avançar/retroceder e foi removido das opções). Cada título mostra **apenas opções dubladas PT-BR validadas** — a release original continua sendo usada como fonte de vídeo, mas não aparece como opção separada. Se houver mais fontes dubladas, todas entram na lista (limite `MAX_DUB_PAIRS`, padrão 12).
 
 ```text
-🔄 Dublado PT-BR · 65.7 GB + 850 MB          <- mesma release com o áudio trocado
+🔄 Dublado PT-BR · 65.7 GB + 850 MB          <- release com a faixa PT-BR validada
 🎬 65.7 GB · The.Matrix.1999...-FGT.mkv
 🔊 850 MB · Matrix.Dublado.PT-BR.mkv
 ⚙️ Áudio trocado · HLS (seek nativo)          <- modo (+ sync quando configurado)
-
-🎬 Original (idioma da fonte) · 65.7 GB      <- melhor release com o áudio original
 ```
-
-As opções dubladas vêm primeiro (uso principal do add-on); as originais ficam como alternativas. Releases claramente dubladas (`DUBLADO`, `PT-BR` no nome, sem `DUAL`) não entram como “original” quando existe uma release sem essa marca. Um arquivo `DUAL` pode servir de vídeo e de áudio dublado ao mesmo tempo.
 
 - **Tamanho** vem de `behaviorHints.videoSize`; se não existir, é lido de `📦 24.5 GB` no título/descrição (ignorando `Mbps`).
 - **Filename** vem de `behaviorHints.filename`, depois da última linha da descrição que parece um arquivo de mídia, e por fim do parâmetro `file`/basename da URL.
@@ -45,13 +41,14 @@ Quando o add-on busca os streams no add-on de origem, ele monta os pares por pon
 - **Grupos brasileiros:** os grupos do perfil Nuvio **BR Best Quality** (regras Sterzeck) são tratados como fonte de áudio. Eles não são escolhidos como vídeo quando existe um vídeo de outro grupo. Como áudio, ganham prioridade quando o corte é compatível e o tamanho é próximo; se existir um arquivo **menor com duração/edição compatível**, ele vence o grupo BR. A lista fica em `src/brazilianGroups.ts`.
 - **Vídeo:** resolução (2160p > 1080p > 720p), fonte (REMUX > BluRay > WEB-DL > WEBRip), HDR e tamanho maior.
 - **Áudio:** depois da sincronia, exige uma marca de dublagem/idioma (ou uma das palavras-chave configuradas) e prefere **1080p/720p com arquivo menor**, porque só a faixa de áudio é usada.
-- **Combinação:** até **3 fontes dubladas** + até **2 releases em idioma original** (máximo de 5 entradas HLS). Os pares dublados são ordenados pela soma das notas, com no máximo **2 pares por fonte** para variar.
+- **Validação da faixa dublada:** só vira opção a fonte com evidência real de PT-BR — idioma informado pelo add-on (`audioLanguages`, `languages`, `tags`, `🇧🇷`), keyword configurada (`dublado`, `pt-br`, `ptbr`, `portugues`, `brazilian`) ou grupo brasileiro da lista. `dual-audio` sozinho, idioma genérico ou PT-PT não bastam.
+- **Combinação:** até **`MAX_DUB_PAIRS`** opções dubladas (padrão 12), ordenadas pela soma das notas. Não existem opções “originais sem dublagem”.
 - Se houver um add-on secundário só de áudio, ele é usado como fonte de áudio e o ranking de vídeo vem do add-on principal.
-- Streams sem marca de dublagem só são usados como áudio se nenhum candidato tiver a marca (ou se as palavras-chave não encontrarem nada).
+- Streams sem evidência de dublagem PT-BR **nunca** são usados como áudio.
 - **PT-BR x PT-PT:** o addon lê `behaviorHints.audioLanguages`, `languages`, `tags` e as bandeiras `🇧🇷`/`🇵🇹`. Quando as palavras-chave pedem português brasileiro, fontes PT-BR ganham prioridade e PT-PT é penalizado.
-- **`dual` x `dual-*`:** `dual` sozinho só indica duas faixas e **não** garante PT-BR. Variações como `dual-audio`, `dual-ptbr`, `dual-br` e `dual-pt` são tratadas como forte indício de áudio brasileiro. A tag `languages`/`audioLanguages` do add-on tem prioridade sobre o nome do arquivo.
+- **`dual` x `dual-*`:** `dual` sozinho só indica duas faixas e **não** garante PT-BR; `dual-audio` também não. Só sufixos com idioma/região (`dual-ptbr`, `dual-br`, `dual-pt`, `dual-dublado`) contam como evidência. A tag `languages`/`audioLanguages` do add-on tem prioridade sobre o nome do arquivo.
 - **Keywords ruins:** uploaders/releases que costumam inserir propaganda no início (o que desalinha o áudio) são **removidos dos resultados** (tanto do papel de vídeo quanto de áudio, inclusive pares salvos/manuais), mesmo quando o termo aparece apenas na URL do debrid. A lista vem de `BAD_KEYWORDS` no `.env` (padrão: `luanharper,hditunes,dual-lat`) e é mesclada com o que estiver salvo no token; o campo do `/configure` também permite adicionar termos. Para incluir termos de propaganda, basta adicioná-los na mesma variável, separados por vírgula.
-- **Release DUAL:** um arquivo `DUAL` pode ser usado como vídeo **e** como fonte do áudio dublado (a faixa PT-BR é mapeada do mesmo arquivo). Releases com só uma faixa dublada não são pareados consigo mesmos.
+- **Release DUAL:** um arquivo `DUAL` com faixa PT-BR pode ser usado como vídeo **e** como fonte do áudio dublado (a faixa PT-BR é mapeada do mesmo arquivo). Sem evidência PT-BR, não é pareado consigo mesmo.
 - **Faixa de áudio:** no playback, o addon sonda as faixas do arquivo de áudio e mapeia a melhor faixa PT-BR/português (evita commentary/audiodescrição e prefere PT-BR a PT-PT), em vez de usar cegamente `1:a:0`.
 
 ### Add-on secundário de áudio
@@ -224,6 +221,7 @@ No `docker-compose.yml`, a imagem publicada é `ghcr.io/${GHCR_OWNER:-viniciusss
 | `HLS_SEGMENT_CACHE_TTL_MS` | `600000` | Tempo de vida de cada segmento no cache (10 min). |
 | `DEFAULT_FORMAT` | `fmp4` | Contêiner do `/remux` direto; a lista do Stremio é sempre HLS |
 | `DEFAULT_AUDIO_MODE` | `replace` | `replace`, `add` ou `add-keep-original` |
+| `MAX_DUB_PAIRS` | `12` | Número máximo de opções dubladas PT-BR na lista |
 | `BAD_KEYWORDS` | `luanharper,hditunes,dual-lat` | Uploaders/releases com propaganda ou sincronia ruim; separados por vírgula |
 
 ## Como Configurar e Testar
