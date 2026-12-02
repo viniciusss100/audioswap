@@ -32,6 +32,31 @@ import {
   pairHasBadKeyword,
 } from './upstreamAddon.js';
 
+/**
+ * Derives original-audio options from explicit/saved pairs: the same video
+ * URL played with its own audio. This keeps the 2 original + 3 dubbed layout
+ * even when the user configured manual pairs instead of an upstream add-on.
+ */
+function originalsFromPairs(pairs: StreamPairConfig[], max: number): StreamPairConfig[] {
+  const result: StreamPairConfig[] = [];
+  const seen = new Set<string>();
+  for (const pair of pairs) {
+    if (result.length >= max) break;
+    if (seen.has(pair.videoUrl)) continue;
+    seen.add(pair.videoUrl);
+    result.push({
+      ...pair,
+      id: undefined,
+      audioUrl: pair.videoUrl,
+      audioMode: 'original',
+      audioOffsetMs: 0,
+      audioFilename: undefined,
+      audioSize: undefined,
+    });
+  }
+  return result;
+}
+
 function resolvePairFromRequest(
   req: Request,
   config: AppConfig,
@@ -624,6 +649,7 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
 
     // 3. Query upstream Stremio add-on(s) dynamically when Stremio/Nuvio searches
     const upstreamUrl = decodedConfig?.upstreamManifestUrl || config.upstreamManifestUrl;
+    let upstreamOriginals: StreamPairConfig[] = [];
     if (upstreamUrl) {
       const secondaryStartedAt = Date.now();
       let [primaryStreams, secondaryAudioStreams] = await Promise.all([
@@ -664,7 +690,7 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
         contentId: id,
       });
       // Up to 2 original-language options, independent from the dubbed pairs.
-      const originals = buildOriginalPairs(primaryStreams, {
+      upstreamOriginals = buildOriginalPairs(primaryStreams, {
         keywords: decodedConfig?.audioKeywords,
         badKeywords: effectiveBadKeywords,
         maxOriginal: 2,
@@ -679,9 +705,9 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
         primaryCount: primaryStreams.length,
         secondaryCount: secondaryAudioStreams?.length ?? 0,
         autoPairs: autoPaired.length,
-        originalPairs: originals.length,
+        originalPairs: upstreamOriginals.length,
       });
-      pairs.push(...originals, ...autoPaired);
+      pairs.push(...autoPaired);
     }
 
     // 4. Optional direct query param pair
@@ -690,7 +716,23 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
       pairs.push(queryPair);
     }
 
-    const filteredPairs = pairs.filter(
+    const dubbedPairs = pairs.filter((pair) => pair.audioMode !== 'original');
+    const explicitOriginals = pairs.filter((pair) => pair.audioMode === 'original');
+    const derivedOriginals = originalsFromPairs(dubbedPairs, 2);
+
+    // Deduplicate original options (upstream-ranked first, then explicit/derived).
+    const originals: StreamPairConfig[] = [];
+    const seenOriginalVideos = new Set<string>();
+    for (const candidate of [...upstreamOriginals, ...explicitOriginals, ...derivedOriginals]) {
+      if (originals.length >= 2) break;
+      if (seenOriginalVideos.has(candidate.videoUrl)) continue;
+      seenOriginalVideos.add(candidate.videoUrl);
+      originals.push(candidate);
+    }
+
+    // Dubbed alternatives first (the add-on's main use), originals after.
+    const orderedPairs = [...dubbedPairs, ...originals];
+    const filteredPairs = orderedPairs.filter(
       (pair) => !pairHasBadKeyword(pair, effectiveBadKeywords)
     );
     const streams = buildStreamsForPairs(filteredPairs, baseUrl);
@@ -698,8 +740,10 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
       type,
       id,
       upstreamConfigured: Boolean(upstreamUrl),
-      rawPairs: pairs.length,
-      badPairsFiltered: pairs.length - filteredPairs.length,
+      rawPairs: orderedPairs.length,
+      dubbed: dubbedPairs.length,
+      originals: originals.length,
+      badPairsFiltered: orderedPairs.length - filteredPairs.length,
       streams: streams.length,
     });
     res.set('Cache-Control', 'no-store').json({ streams });

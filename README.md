@@ -22,14 +22,15 @@ Add-on compatível com o protocolo **Stremio** e clientes como **Nuvio (ExoPlaye
 A lista do Stremio/Nuvio agora é **só HLS** (o fMP4 progressivo não permite avançar/retroceder e foi removido das opções). Cada título mostra até **2 releases em idioma original** + até **3 alternativas dubladas**:
 
 ```text
-🎬 Original (idioma da fonte) · 65.7 GB      <- melhor release com o áudio original
 🔄 Dublado PT-BR · 65.7 GB + 850 MB          <- mesma release com o áudio trocado
 🎬 65.7 GB · The.Matrix.1999...-FGT.mkv
 🔊 850 MB · Matrix.Dublado.PT-BR.mkv
 ⚙️ Áudio trocado · HLS (seek nativo)          <- modo (+ sync quando configurado)
+
+🎬 Original (idioma da fonte) · 65.7 GB      <- melhor release com o áudio original
 ```
 
-As opções originais vêm primeiro; as dubladas ficam como alternativas. Releases claramente dubladas (`DUBLADO`, `PT-BR` no nome) não entram como “original” quando existe uma release sem essa marca.
+As opções dubladas vêm primeiro (uso principal do add-on); as originais ficam como alternativas. Releases claramente dubladas (`DUBLADO`, `PT-BR` no nome, sem `DUAL`) não entram como “original” quando existe uma release sem essa marca. Um arquivo `DUAL` pode servir de vídeo e de áudio dublado ao mesmo tempo.
 
 - **Tamanho** vem de `behaviorHints.videoSize`; se não existir, é lido de `📦 24.5 GB` no título/descrição (ignorando `Mbps`).
 - **Filename** vem de `behaviorHints.filename`, depois da última linha da descrição que parece um arquivo de mídia, e por fim do parâmetro `file`/basename da URL.
