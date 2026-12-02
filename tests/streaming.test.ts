@@ -156,6 +156,25 @@ describe('Stremio Audio Swap end-to-end streaming', () => {
     assert.ok(!streamBody.streams.some((stream) => stream.url.includes('/remux?token=')));
   });
 
+  it('filters saved pairs that match a bad keyword', async () => {
+    const badConfig = encodeAddonConfig({
+      pairs: [
+        {
+          videoUrl: 'https://example.test/luanharper/movie.mkv',
+          audioUrl: 'https://example.test/audio.mkv',
+          audioMode: 'replace',
+          format: 'fmp4',
+          audioOffsetMs: 0,
+        },
+      ],
+    });
+    const badRes = await fetch(`${addonBaseUrl}/${badConfig}/stream/movie/tt1234567.json`);
+    assert.equal(badRes.status, 200);
+    const badBody = (await badRes.json()) as { streams: unknown[] };
+    assert.equal(badBody.streams.length, 0);
+    assert.equal(badRes.headers.get('cache-control'), 'no-store');
+  });
+
   it('serves /configure with the new default audio keywords', async () => {
     const configureRes = await fetch(`${addonBaseUrl}/configure`);
     assert.equal(configureRes.status, 200);

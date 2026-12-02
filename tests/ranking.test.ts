@@ -8,6 +8,7 @@ import {
   buildOriginalPairs,
   declaredLanguages,
   matchesRequestedEpisode,
+  pairHasBadKeyword,
   parseEpisodeId,
   scoreUpstreamStream,
   syncAffinity,
@@ -474,5 +475,30 @@ describe('original-language options', () => {
     assert.equal(originals.length, 2);
     assert.ok(originals.every((pair) => pair.audioMode === 'original'));
     assert.ok(!originals.some((pair) => pair.videoFilename?.includes('DUBLADO')));
+  });
+});
+
+
+describe('saved pair bad keywords', () => {
+  it('detects bad terms in the URL or filename of a saved pair', () => {
+    const base = {
+      audioMode: 'replace' as const,
+      format: 'fmp4' as const,
+      audioOffsetMs: 0,
+    };
+    assert.equal(
+      pairHasBadKeyword(
+        { ...base, videoUrl: 'https://x.example/luanharper/movie.mkv', audioUrl: 'https://x.example/a.mkv' },
+        ['luanharper']
+      ),
+      true
+    );
+    assert.equal(
+      pairHasBadKeyword(
+        { ...base, videoUrl: 'https://x.example/movie.mkv', audioUrl: 'https://x.example/a.mkv' },
+        ['luanharper']
+      ),
+      false
+    );
   });
 });

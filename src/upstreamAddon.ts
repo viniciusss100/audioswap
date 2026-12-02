@@ -284,6 +284,22 @@ function matchesKeyword(text: string, keyword: string): boolean {
   return new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(normalized)}(?:[^a-z0-9]|$)`, 'i').test(text);
 }
 
+/** Checks a saved/manual pair against the bad-keyword list. */
+export function pairHasBadKeyword(pair: StreamPairConfig, badKeywords: string[]): boolean {
+  if (badKeywords.length === 0) return false;
+  const text = [
+    pair.title,
+    pair.videoFilename,
+    pair.audioFilename,
+    pair.videoUrl,
+    pair.audioUrl,
+  ]
+    .filter((value): value is string => typeof value === 'string' && value.length > 0)
+    .join(' ')
+    .toLowerCase();
+  return badKeywords.some((keyword) => matchesKeyword(text, keyword));
+}
+
 function resolutionScore(text: string): number {
   if (/\b(4320p|8k)\b/.test(text)) return 6;
   if (/\b(2160p|4k|uhd)\b/.test(text)) return 5;

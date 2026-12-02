@@ -29,6 +29,7 @@ import {
   buildOriginalPairs,
   fetchUpstreamStreams,
   normalizeManifestBaseUrl,
+  pairHasBadKeyword,
 } from './upstreamAddon.js';
 
 function resolvePairFromRequest(
@@ -617,6 +618,10 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
       pairs.push(...decodedConfig.pairs);
     }
 
+    const effectiveBadKeywords = [
+      ...new Set([...config.badKeywords, ...(decodedConfig?.badKeywords || [])]),
+    ];
+
     // 3. Query upstream Stremio add-on(s) dynamically when Stremio/Nuvio searches
     const upstreamUrl = decodedConfig?.upstreamManifestUrl || config.upstreamManifestUrl;
     if (upstreamUrl) {
@@ -650,21 +655,18 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
       // The list always offers both: 2 original-language options + 3 dubbed.
       const dubbedMode = requestedMode === 'original' ? 'replace' : requestedMode;
       const requestedFormat = decodedConfig?.defaultFormat || config.defaultFormat;
-      const badKeywords = [
-        ...new Set([...config.badKeywords, ...(decodedConfig?.badKeywords || [])]),
-      ];
       const autoPaired = autoPairStreams(primaryStreams, secondaryAudioStreams, {
         audioMode: dubbedMode,
         format: requestedFormat,
         audioOffsetMs: decodedConfig?.defaultAudioOffsetMs || 0,
         audioKeywords: decodedConfig?.audioKeywords,
-        badKeywords,
+        badKeywords: effectiveBadKeywords,
         contentId: id,
       });
       // Up to 2 original-language options, independent from the dubbed pairs.
       const originals = buildOriginalPairs(primaryStreams, {
         keywords: decodedConfig?.audioKeywords,
-        badKeywords,
+        badKeywords: effectiveBadKeywords,
         maxOriginal: 2,
         format: requestedFormat,
         contentId: id,
@@ -688,8 +690,19 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
       pairs.push(queryPair);
     }
 
-    const streams = buildStreamsForPairs(pairs, baseUrl);
-    res.json({ streams });
+    const filteredPairs = pairs.filter(
+      (pair) => !pairHasBadKeyword(pair, effectiveBadKeywords)
+    );
+    const streams = buildStreamsForPairs(filteredPairs, baseUrl);
+    logger.info('Stream list built', {
+      type,
+      id,
+      upstreamConfigured: Boolean(upstreamUrl),
+      rawPairs: pairs.length,
+      badPairsFiltered: pairs.length - filteredPairs.length,
+      streams: streams.length,
+    });
+    res.set('Cache-Control', 'no-store').json({ streams });
   });
 
   // Diagnostic probe endpoint (checks Range support & stream codecs without full download)
