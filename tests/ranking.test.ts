@@ -4,6 +4,8 @@ import { isBrazilianReleaseGroup } from '../src/brazilianGroups.js';
 import {
   DEFAULT_AUDIO_KEYWORDS,
   autoPairStreams,
+  buildOriginalPairs,
+  declaredLanguages,
   matchesRequestedEpisode,
   parseEpisodeId,
   scoreUpstreamStream,
@@ -354,5 +356,74 @@ describe('default audio keywords', () => {
       'portugues',
       'brazilian',
     ]);
+  });
+});
+
+
+describe('bad keyword avoidance', () => {
+  it('skips a bad-keyword audio source when a clean one exists', () => {
+    const video = stream('v', 'Movie.2160p.REMUX.ENG.mkv', 60);
+    const cleanDub = stream('a-clean', 'Movie.1080p.DUBLADO.PT-BR.mkv', 3);
+    const badDub = stream('a-bad', 'Movie.1080p.DUBLADO.PT-BR.PROPAGANDA.mkv', 2);
+    const pairs = autoPairStreams([video, cleanDub, badDub], null, {
+      audioMode: 'replace',
+      format: 'fmp4',
+      audioOffsetMs: 0,
+    });
+    assert.ok(pairs.length > 0);
+    assert.ok(!pairs.some((pair) => pair.audioFilename?.includes('PROPAGANDA')));
+  });
+});
+
+describe('audio language detection', () => {
+  const keywords = DEFAULT_AUDIO_KEYWORDS;
+
+  it('treats dual-* as a strong PT-BR hint but bare dual as ambiguous', () => {
+    const suffix = scoreUpstreamStream(stream('a', 'Movie.1080p.DUAL-PTBR.mkv', 3), keywords);
+    const audio = scoreUpstreamStream(stream('b', 'Movie.1080p.DUAL-AUDIO.mkv', 3), keywords);
+    const bare = scoreUpstreamStream(stream('c', 'Movie.1080p.DUAL.mkv', 3), keywords);
+    assert.ok(suffix.audioScore > bare.audioScore);
+    assert.ok(audio.audioScore > bare.audioScore);
+  });
+
+  it('reads Portuguese from the add-on language metadata', () => {
+    const withMeta = stream('d', 'Movie.1080p.WEB-DL.mkv', 3);
+    withMeta.behaviorHints = { ...withMeta.behaviorHints, audioLanguages: ['pt-BR', 'eng'] };
+    const meta = scoreUpstreamStream(withMeta, keywords);
+    const plain = scoreUpstreamStream(stream('e', 'Movie.1080p.WEB-DL.mkv', 3), keywords);
+    assert.ok(meta.audioScore > plain.audioScore);
+  });
+
+  it('detects declared Portuguese without filename tags', () => {
+    const withLanguages = stream('f', 'Movie.1080p.WEB-DL.mkv', 3);
+    Object.assign(withLanguages, { languages: ['por'] });
+    const declared = declaredLanguages(withLanguages);
+    assert.equal(declared.explicit, true);
+    assert.equal(declared.pt, true);
+    assert.equal(declared.ptBr, false);
+  });
+
+  it('penalizes bad keywords and avoids them as audio', () => {
+    const clean = scoreUpstreamStream(stream('g', 'Movie.1080p.DUBLADO.mkv', 3), keywords);
+    const ad = scoreUpstreamStream(
+      stream('h', 'Movie.1080p.DUBLADO.PROPAGANDA.mkv', 3),
+      keywords
+    );
+    assert.ok(ad.badKeywordHits > 0);
+    assert.ok(ad.audioScore < clean.audioScore - 200);
+  });
+});
+
+describe('original-language options', () => {
+  it('excludes clearly dubbed releases and keeps up to 2 originals', () => {
+    const streams = [
+      stream('orig1', 'Movie.2160p.REMUX.ENG.mkv', 60),
+      stream('orig2', 'Movie.1080p.WEB-DL.ENG.mkv', 8),
+      stream('dub1', 'Movie.1080p.DUBLADO.PT-BR.mkv', 3),
+    ];
+    const originals = buildOriginalPairs(streams, { maxOriginal: 2, format: 'fmp4' });
+    assert.equal(originals.length, 2);
+    assert.ok(originals.every((pair) => pair.audioMode === 'original'));
+    assert.ok(!originals.some((pair) => pair.videoFilename?.includes('DUBLADO')));
   });
 });

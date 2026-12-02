@@ -1,4 +1,4 @@
-export type AudioMode = 'replace' | 'add' | 'add-keep-original';
+export type AudioMode = 'replace' | 'add' | 'add-keep-original' | 'original';
 export type OutputFormat = 'fmp4' | 'mkv' | 'ts';
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
@@ -53,7 +53,7 @@ function parseOutputFormat(value: string | undefined): OutputFormat {
 }
 
 function parseAudioMode(value: string | undefined): AudioMode {
-  if (value === 'replace' || value === 'add' || value === 'add-keep-original') {
+  if (value === 'replace' || value === 'add' || value === 'add-keep-original' || value === 'original') {
     return value;
   }
   return 'replace';

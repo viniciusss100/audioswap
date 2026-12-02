@@ -55,7 +55,8 @@ export async function handleHlsPlaylist(
   lines.push('#EXT-X-ENDLIST');
 
   // Warm both the audio-track selection and the local audio extraction.
-  void getLocalAudioPath(pair, config, logger);
+  // Original-audio sessions do not use a second source.
+  if (pair.audioMode !== 'original') void getLocalAudioPath(pair, config, logger);
 
   res.status(200).set({
     'Content-Type': 'application/vnd.apple.mpegurl',
@@ -97,9 +98,12 @@ export async function handleHlsSegment(
   // the nominal boundary for audio leaves a keyframe-sized A/V gap per segment.
   // Run the keyframe lookup together with the audio probe/extraction so a slow
   // index read does not delay the segment on top of them.
+  const originalAudio = pair.audioMode === 'original';
   const [audioStreamIndex, localAudioPath, keyframe] = await Promise.all([
-    selectAudioTrackIndex(pair.audioUrl, config, logger, pair.audioHeaders),
-    getLocalAudioPath(pair, config, logger),
+    originalAudio
+      ? Promise.resolve(undefined)
+      : selectAudioTrackIndex(pair.audioUrl, config, logger, pair.audioHeaders),
+    originalAudio ? Promise.resolve(undefined) : getLocalAudioPath(pair, config, logger),
     startSeconds > 0
       ? findVideoKeyframeAtOrBefore(
           pair.videoUrl,

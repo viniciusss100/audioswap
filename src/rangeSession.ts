@@ -367,9 +367,14 @@ export class RemuxSessionManager {
       // Same keyframe alignment as HLS: stream-copied video can only start at a
       // keyframe, so seek the audio there too instead of the nominal offset.
       // Run it alongside the audio probe/extraction to avoid extra latency.
+      const originalAudio = pair.audioMode === 'original';
       const [audioStreamIndex, localAudioPath, keyframe] = await Promise.all([
-        selectAudioTrackIndex(pair.audioUrl, this.config, this.logger, pair.audioHeaders),
-        getLocalAudioPath(pair, this.config, this.logger),
+        originalAudio
+          ? Promise.resolve(undefined)
+          : selectAudioTrackIndex(pair.audioUrl, this.config, this.logger, pair.audioHeaders),
+        originalAudio
+          ? Promise.resolve(undefined)
+          : getLocalAudioPath(pair, this.config, this.logger),
         startSeconds > 0
           ? findVideoKeyframeAtOrBefore(
               pair.videoUrl,

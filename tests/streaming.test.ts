@@ -151,9 +151,9 @@ describe('Stremio Audio Swap end-to-end streaming', () => {
     const streamRes = await fetch(`${addonBaseUrl}/${cfgToken}/stream/movie/tt1234567.json`);
     assert.equal(streamRes.status, 200);
     const streamBody = (await streamRes.json()) as { streams: Array<{ url: string }> };
-    assert.equal(streamBody.streams.length, 2);
+    assert.equal(streamBody.streams.length, 1);
     assert.ok(streamBody.streams[0].url.includes('/hls/'));
-    assert.ok(streamBody.streams[1].url.includes('/remux?token='));
+    assert.ok(!streamBody.streams.some((stream) => stream.url.includes('/remux?token=')));
   });
 
   it('serves /configure with the new default audio keywords', async () => {
@@ -162,6 +162,8 @@ describe('Stremio Audio Swap end-to-end streaming', () => {
     const html = await configureRes.text();
     assert.ok(html.includes('value="dublado, pt-br, ptbr, portugues, brazilian"'));
     assert.ok(!html.includes('value="dub, dublado, pt-br, ptbr, portugues, português, dual"'));
+    assert.ok(html.includes('id="badKeywords"'));
+    assert.ok(html.includes('propaganda, anuncio'));
   });
 
   it('supports HEAD and 206 Partial Content sequential Range requests on /remux without orphan processes', async () => {
@@ -266,6 +268,35 @@ describe('Stremio Audio Swap end-to-end streaming', () => {
     assert.equal(getActiveFfmpegCount(), 0);
   });
 
+  it('serves an original-audio HLS segment without a second input', async () => {
+    const pairToken = encodeStreamPairToken({
+      videoUrl,
+      audioUrl,
+      audioMode: 'original',
+      format: 'fmp4',
+      audioOffsetMs: 0,
+    });
+
+    const segRes = await fetch(`${addonBaseUrl}/hls/${encodeURIComponent(pairToken)}/seg/0.ts`);
+    assert.equal(segRes.status, 200);
+    const segBuf = Buffer.from(await segRes.arrayBuffer());
+    assert.ok(segBuf.length > 1000);
+
+    const segPath = path.join(tmpDir, 'original-seg0.ts');
+    await fs.writeFile(segPath, segBuf);
+    const { stdout } = await execFileAsync('ffprobe', [
+      '-v', 'error',
+      '-show_entries', 'stream=codec_type,codec_name',
+      '-of', 'json',
+      segPath,
+    ]);
+    const parsed = JSON.parse(stdout) as {
+      streams: Array<{ codec_type: string; codec_name: string }>;
+    };
+    assert.ok(parsed.streams.some((stream) => stream.codec_type === 'video'));
+    assert.ok(parsed.streams.some((stream) => stream.codec_type === 'audio'));
+  });
+
   it('auto-pairs streams from an upstream Stremio add-on and serves saved pairs by ID', async () => {
     const mockUpstreamAddon = http.createServer((req, res) => {
       if (req.url === '/stream/movie/tt0133093.json') {
@@ -305,11 +336,13 @@ describe('Stremio Audio Swap end-to-end streaming', () => {
       assert.equal(res.status, 200);
       const body = (await res.json()) as { streams: Array<{ name: string; title: string; url: string }> };
       assert.equal(body.streams.length, 2);
-      assert.ok(body.streams[0].name.includes('HLS'));
-      assert.ok(body.streams[0].name.includes('24.50 GB'));
+      // Original-language option first, dubbed alternative second. No fMP4.
+      assert.ok(body.streams[0].name.includes('Original'));
       assert.ok(body.streams[0].title.includes('🎬 24.50 GB · Movie.2160p.REMUX.ENG.mkv'));
-      assert.ok(body.streams[0].title.includes('🔊 2.1 GB · Movie.1080p.DUBLADO.PT-BR.mp4'));
-      assert.ok(body.streams[1].name.includes('fMP4 (sem seek)'));
+      assert.ok(body.streams[0].title.includes('Áudio original'));
+      assert.ok(body.streams[1].name.includes('Dublado PT-BR'));
+      assert.ok(body.streams[1].title.includes('🔊 2.1 GB · Movie.1080p.DUBLADO.PT-BR.mp4'));
+      assert.ok(body.streams.every((stream) => stream.url.includes('/hls/')));
 
       // Also test saving a pair via /api/pairs and retrieving it on /stream/movie/tt9999999.json
       const saveRes = await fetch(`${addonBaseUrl}/api/pairs`, {
@@ -327,7 +360,7 @@ describe('Stremio Audio Swap end-to-end streaming', () => {
       const savedStreamRes = await fetch(`${addonBaseUrl}/stream/movie/tt9999999.json`);
       assert.equal(savedStreamRes.status, 200);
       const savedBody = (await savedStreamRes.json()) as { streams: Array<{ title: string }> };
-      assert.equal(savedBody.streams.length, 2);
+      assert.equal(savedBody.streams.length, 1);
       assert.ok(savedBody.streams[0].title.includes('Salvo Manualmente'));
     } finally {
       await new Promise<void>((r) => mockUpstreamAddon.close(() => r()));

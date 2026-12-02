@@ -97,28 +97,31 @@ export function buildFfmpegArgs(options: BuildFfmpegArgsOptions): string[] {
   }
   args.push('-i', pair.videoUrl);
 
-  if (localAudioPath) {
-    args.push(
-      '-protocol_whitelist', 'file,pipe',
-      '-format_whitelist', 'matroska,webm,mov,mp4,m4a,3gp,3g2,mj2'
-    );
-    if (seekTarget && seekTarget > 0) {
-      args.push('-ss', seekTarget.toFixed(3));
+  const originalAudio = pair.audioMode === 'original';
+  if (!originalAudio) {
+    if (localAudioPath) {
+      args.push(
+        '-protocol_whitelist', 'file,pipe',
+        '-format_whitelist', 'matroska,webm,mov,mp4,m4a,3gp,3g2,mj2'
+      );
+      if (seekTarget && seekTarget > 0) {
+        args.push('-ss', seekTarget.toFixed(3));
+      }
+      if (pair.audioOffsetMs !== 0) {
+        args.push('-itsoffset', (pair.audioOffsetMs / 1000).toFixed(3));
+      }
+      args.push('-i', localAudioPath);
+    } else {
+      const audioInputArgs = buildInputNetworkArgs(pair.audioUrl, config, pair.audioHeaders);
+      args.push(...audioInputArgs);
+      if (seekTarget && seekTarget > 0) {
+        args.push('-ss', seekTarget.toFixed(3));
+      }
+      if (pair.audioOffsetMs !== 0) {
+        args.push('-itsoffset', (pair.audioOffsetMs / 1000).toFixed(3));
+      }
+      args.push('-i', pair.audioUrl);
     }
-    if (pair.audioOffsetMs !== 0) {
-      args.push('-itsoffset', (pair.audioOffsetMs / 1000).toFixed(3));
-    }
-    args.push('-i', localAudioPath);
-  } else {
-    const audioInputArgs = buildInputNetworkArgs(pair.audioUrl, config, pair.audioHeaders);
-    args.push(...audioInputArgs);
-    if (seekTarget && seekTarget > 0) {
-      args.push('-ss', seekTarget.toFixed(3));
-    }
-    if (pair.audioOffsetMs !== 0) {
-      args.push('-itsoffset', (pair.audioOffsetMs / 1000).toFixed(3));
-    }
-    args.push('-i', pair.audioUrl);
   }
 
   if (durationSeconds && durationSeconds > 0) {
@@ -127,7 +130,10 @@ export function buildFfmpegArgs(options: BuildFfmpegArgsOptions): string[] {
 
   // Stream mapping according to selected audio mode
   args.push('-map', '0:v:0');
-  if (pair.audioMode === 'replace') {
+  if (originalAudio) {
+    // Keep the release's own audio (first track) and only remux it to HLS/AAC.
+    args.push('-map', '0:a:0?');
+  } else if (pair.audioMode === 'replace') {
     args.push('-map', audioMap);
   } else if (pair.audioMode === 'add') {
     args.push('-map', audioMap, '-map', '0:a?');

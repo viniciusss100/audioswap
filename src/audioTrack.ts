@@ -31,9 +31,16 @@ export function audioTrackPriority(track: AudioTrackInfo): number {
   const language = normalize(track.language).replaceAll('_', '-');
   const title = normalize(track.title);
   if (/commentary|comentario|audiodescri/.test(title)) return 0;
-  if (language === 'pt-br' || /brasil|brazil|pt[- ]?br/.test(title)) return 5;
-  if (language === 'pt-pt' || /portugal/.test(title)) return 3;
-  if (/^(por|pt|portuguese)$/.test(language) || /portugues/.test(title)) return 4;
+  if (
+    language === 'pt-br' ||
+    language === 'por-br' ||
+    language === 'pb' ||
+    /brasil|brazil|pt[- ]?br|🇧🇷/.test(title)
+  ) {
+    return 5;
+  }
+  if (language === 'pt-pt' || /portugal|🇵🇹/.test(title)) return 3;
+  if (/^(por|pt|portuguese|portugues)$/.test(language) || /portugues/.test(title)) return 4;
   if (language) return 1;
   return 0;
 }

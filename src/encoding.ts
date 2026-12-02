@@ -62,7 +62,7 @@ export function isPrivateHostname(hostname: string): boolean {
 }
 
 export function normalizeAudioMode(raw: unknown, fallback: AudioMode = 'replace'): AudioMode {
-  if (raw === 'replace' || raw === 'add' || raw === 'add-keep-original') {
+  if (raw === 'replace' || raw === 'add' || raw === 'add-keep-original' || raw === 'original') {
     return raw;
   }
   return fallback;
@@ -221,10 +221,18 @@ export function decodeAddonConfig(
         .map((k) => k.trim().toLowerCase())
     : undefined;
 
+  const badKeywords = Array.isArray(raw.badKeywords)
+    ? raw.badKeywords
+        .filter((k): k is string => typeof k === 'string' && k.trim().length > 0)
+        .map((k) => k.trim().toLowerCase().slice(0, 40))
+        .slice(0, 40)
+    : undefined;
+
   return {
     upstreamManifestUrl,
     audioAddonManifestUrl,
     audioKeywords,
+    badKeywords,
     defaultAudioMode: normalizeAudioMode(raw.defaultAudioMode, defaults.audioMode),
     defaultFormat: normalizeOutputFormat(raw.defaultFormat, defaults.format),
     defaultAudioOffsetMs: normalizeOffsetMs(raw.defaultAudioOffsetMs),

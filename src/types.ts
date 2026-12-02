@@ -20,6 +20,7 @@ export interface AddonUserConfig {
   upstreamManifestUrl?: string;
   audioAddonManifestUrl?: string;
   audioKeywords?: string[];
+  badKeywords?: string[];
   defaultAudioMode?: AudioMode;
   defaultFormat?: OutputFormat;
   defaultAudioOffsetMs?: number;

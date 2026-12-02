@@ -39,6 +39,28 @@ export const DEFAULT_AUDIO_KEYWORDS = [
   'brazilian',
 ];
 
+/**
+ * Terms that usually mean the uploader inserted an ad/promo at the start
+ * (which shifts the audio timeline) or otherwise mangled the release. They are
+ * heavily penalized and skipped as an audio source when a clean option exists.
+ */
+export const DEFAULT_BAD_KEYWORDS = [
+  'propaganda',
+  'anuncio',
+  'anúncio',
+  'comercial',
+  'promocional',
+  'promo',
+  'patrocinado',
+  'patrocinio',
+  'patrocínio',
+  'ads',
+  'aviso',
+  'watermark',
+  'marca d agua',
+  "marca d'água",
+];
+
 export function normalizeManifestBaseUrl(manifestUrl: string): string {
   return manifestUrl
     .trim()
@@ -158,6 +180,20 @@ const AUDIO_TAG_RE =
   /\b(dub|dublado|dubbed|dual|duplo|pt[- ]?br|ptbr|portugues|português|nacional|brazilian|latam|latino|espanol|espanhol)\b/i;
 const BRAZIL_AUDIO_RE = /🇧🇷|pt[- ]?br|ptbr|dublado|nacional|brasil|brazil|brazilian/i;
 const PORTUGAL_AUDIO_RE = /🇵🇹|pt[- ]?pt|ptpt/i;
+// Bare "dual" only says the file has two audio tracks. A suffix such as
+// "dual-audio", "dual-ptbr" or "dual-br" is a strong PT-BR hint; combine it
+// with the language metadata when the add-on provides it.
+const DUAL_LANGUAGE_RE =
+  /\bdual[\s._-]+(?:pt[- ]?br|ptbr|por[- ]?br|br|brasil|brazil|portugues|português|dub|dublado|audio|áudio)\b/i;
+const DUAL_VARIANT_RE = /\bdual[._-]+(?!\d|mkv\b|mp4\b|avi\b|mov\b|ts\b|m2ts\b|webm\b|flv\b|wmv\b|mpg\b|mpeg\b|\d{3,4}p\b|4k\b|hdr\b|hevc\b|h265\b|h264\b|x264\b|x265\b)[a-z0-9]/i;
+const NON_BR_LANGUAGE_RE =
+  /\b(spanish|espanol|español|latino|latam|italian|italiano|french|francais|german|deutsch|japanese|japones|coreano|korean|russian|russo)\b/i;
+
+function stringList(value: unknown): string[] {
+  if (typeof value === 'string') return value.length > 0 ? [value] : [];
+  if (Array.isArray(value)) return value.flatMap((item) => stringList(item));
+  return [];
+}
 
 function streamText(stream: UpstreamStremioStream): string {
   return [
@@ -165,11 +201,84 @@ function streamText(stream: UpstreamStremioStream): string {
     stream.title,
     stream.description,
     stream.behaviorHints?.filename,
-    ...(stream.behaviorHints?.audioLanguages || []),
+    ...stringList(stream.behaviorHints?.audioLanguages),
+    ...stringList((stream as Record<string, unknown>).audioLanguages),
+    ...stringList((stream as Record<string, unknown>).languages),
+    ...stringList((stream as Record<string, unknown>).tags),
   ]
     .filter((value): value is string => typeof value === 'string' && value.length > 0)
     .join(' ')
     .toLowerCase();
+}
+
+interface DeclaredLanguages {
+  explicit: boolean;
+  ptBr: boolean;
+  ptPt: boolean;
+  pt: boolean;
+  nonPt: boolean;
+}
+
+/**
+ * Reads the language signalling some add-ons attach to a stream
+ * (`behaviorHints.audioLanguages`, `languages`, `audioLanguages`, `tags`).
+ * This is often more reliable than the filename, especially for remuxes.
+ */
+export function declaredLanguages(
+  stream: UpstreamStremioStream,
+  text = streamText(stream)
+): DeclaredLanguages {
+  const values: string[] = [];
+  const collect = (value: unknown): void => {
+    if (typeof value === 'string') {
+      for (const part of value.split(/[,|;/]+/)) {
+        const token = part.trim().toLowerCase().replace(/_/g, '-');
+        if (token) values.push(token);
+      }
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) collect(item);
+      return;
+    }
+    if (value && typeof value === 'object') {
+      const record = value as Record<string, unknown>;
+      for (const key of ['language', 'lang', 'code', 'languageCode', 'name']) {
+        collect(record[key]);
+      }
+    }
+  };
+  collect(stream.behaviorHints?.audioLanguages);
+  collect((stream as Record<string, unknown>).audioLanguages);
+  collect((stream as Record<string, unknown>).languages);
+  collect((stream as Record<string, unknown>).tags);
+
+  const ptBr =
+    values.some((value) => /(^|[^a-z])(pt-br|ptbr|por-br|brazil|brasil)([^a-z]|$)/.test(value)) ||
+    text.includes('🇧🇷');
+  const ptPt =
+    values.some((value) => /(^|[^a-z])(pt-pt|ptpt|portugal)([^a-z]|$)/.test(value)) ||
+    text.includes('🇵🇹');
+  const pt = values.some((value) => /^(pt|por|portuguese|portugues|português)$/.test(value));
+  const nonPt = values.some((value) =>
+    /^(en|eng|english|es|spa|spanish|espanol|español|fr|fra|fre|french|de|deu|ger|german|it|ita|italian|ja|jpn|japanese|ko|kor|korean|ru|rus|russian)$/.test(
+      value
+    )
+  );
+  return { explicit: values.length > 0, ptBr, ptPt, pt, nonPt };
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function matchesKeyword(text: string, keyword: string): boolean {
+  const normalized = keyword.trim().toLowerCase();
+  if (!normalized) return false;
+  if (normalized.length > 3 || /[\s'.-]/.test(normalized)) {
+    return text.includes(normalized);
+  }
+  return new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(normalized)}(?:[^a-z0-9]|$)`, 'i').test(text);
 }
 
 function resolutionScore(text: string): number {
@@ -292,6 +401,7 @@ export interface StreamScore {
   keywordHits: number;
   release: ReleaseMeta;
   isBrazilianGroup: boolean;
+  badKeywordHits: number;
   /** Higher is better for the video role. */
   videoScore: number;
   /** Higher is better for the audio role: dub tag + small/1080p file + BR group. */
@@ -305,7 +415,8 @@ export interface StreamScore {
  */
 export function scoreUpstreamStream(
   stream: UpstreamStremioStream,
-  keywords: string[] = DEFAULT_AUDIO_KEYWORDS
+  keywords: string[] = DEFAULT_AUDIO_KEYWORDS,
+  badKeywords: string[] = DEFAULT_BAD_KEYWORDS
 ): StreamScore {
   const text = streamText(stream);
   const meta = extractStreamMetadata(stream);
@@ -320,21 +431,36 @@ export function scoreUpstreamStream(
   const resolutionRank = resolutionScore(text);
   const sourceRank = sourceScore(text);
   const hdrRank = hdrScore(text);
-  const brazilianAudio = BRAZIL_AUDIO_RE.test(text);
-  const portugalAudio = PORTUGAL_AUDIO_RE.test(text);
-  const hasAudioTag = AUDIO_TAG_RE.test(text) || brazilianAudio || portugalAudio;
+  const declared = declaredLanguages(stream, text);
+  const dualVariant = DUAL_VARIANT_RE.test(text);
+  const brazilianAudio =
+    BRAZIL_AUDIO_RE.test(text) ||
+    DUAL_LANGUAGE_RE.test(text) ||
+    (dualVariant && !NON_BR_LANGUAGE_RE.test(text)) ||
+    declared.ptBr;
+  const portugalAudio = PORTUGAL_AUDIO_RE.test(text) || declared.ptPt;
+  const hasAudioTag =
+    AUDIO_TAG_RE.test(text) || brazilianAudio || portugalAudio || dualVariant || declared.pt;
   const keywordHits = keywords.filter((keyword) => text.includes(keyword.toLowerCase())).length;
+  const badKeywordHits = badKeywords.filter((keyword) => matchesKeyword(text, keyword)).length;
   const prefersBrazilian = keywords.some((keyword) =>
     /pt[- ]?br|ptbr|dublado|nacional|brasil|brazil/i.test(keyword)
   );
   const languageScore = prefersBrazilian
-    ? (brazilianAudio ? 60 : 0) + (portugalAudio ? -120 : 0)
-    : 0;
+    ? (brazilianAudio ? 60 : declared.pt ? 30 : 0) + (portugalAudio ? -120 : 0)
+    : brazilianAudio
+      ? 20
+      : declared.pt
+        ? 10
+        : 0;
   const release = buildReleaseMeta(text, resolutionRank);
   const isBrazilianGroup = isBrazilianReleaseGroup(release.releaseGroup);
 
   const sizeBonus = sizeGb > 0 ? Math.min(12, Math.log10(Math.max(sizeGb, 0.1)) * 3) : 0;
-  const videoScore = resolutionRank * 100 + sourceRank * 15 + hdrRank * 8 + sizeBonus;
+  // Ad-injected / mangled releases lose most of their score and are skipped
+  // as an audio source unless nothing clean is available.
+  const badPenalty = badKeywordHits * 250;
+  const videoScore = resolutionRank * 100 + sourceRank * 15 + hdrRank * 8 + sizeBonus - badPenalty;
 
   // Only the audio track matters, so a small 1080p release beats a 60 GB remux.
   const audioResolutionBonus =
@@ -345,7 +471,8 @@ export function scoreUpstreamStream(
     audioResolutionBonus +
     sourceRank * 0.5 -
     Math.min(sizeGb, 60) * 1.0 +
-    languageScore;
+    languageScore -
+    badPenalty;
 
   return {
     filename: meta.filename,
@@ -358,6 +485,7 @@ export function scoreUpstreamStream(
     keywordHits,
     release,
     isBrazilianGroup,
+    badKeywordHits,
     videoScore,
     audioScore,
   };
@@ -371,7 +499,8 @@ interface RankedStream {
 function rankStreams(
   streams: UpstreamStremioStream[],
   keywords: string[],
-  role: 'video' | 'audio'
+  role: 'video' | 'audio',
+  badKeywords: string[]
 ): RankedStream[] {
   const seenUrls = new Set<string>();
   const ranked: RankedStream[] = [];
@@ -380,7 +509,7 @@ function rankStreams(
     if (typeof stream.url !== 'string' || !isValidHttpUrl(stream.url)) continue;
     if (seenUrls.has(stream.url)) continue;
     seenUrls.add(stream.url);
-    ranked.push({ stream, score: scoreUpstreamStream(stream, keywords) });
+    ranked.push({ stream, score: scoreUpstreamStream(stream, keywords, badKeywords) });
   }
 
   ranked.sort((a, b) =>
@@ -394,6 +523,9 @@ export interface AutoPairOptions {
   format: OutputFormat;
   audioOffsetMs: number;
   audioKeywords?: string[];
+  /** Ad/promo or otherwise unsafe terms. Defaults to DEFAULT_BAD_KEYWORDS. */
+  badKeywords?: string[];
+  /** Maximum dubbed pairs to offer (default 3). */
   maxPairs?: number;
   /** Stremio content id, e.g. tt0903747:1:1, used to discard other episodes. */
   contentId?: string;
@@ -442,7 +574,8 @@ export function matchesRequestedEpisode(stream: UpstreamStremioStream, contentId
  * - Video candidates are ranked by resolution/source quality.
  * - Audio candidates are ranked by sync, dub tag, Brazilian group and size.
  * - Combination order is scored, with a cap of 2 pairs per source to keep variety.
- * - Default maxPairs is 3, so the list stays short (3 pairs x fMP4/HLS).
+ * - Default maxPairs is 3 dubbed alternatives. Original-audio options are
+ *   built separately by buildOriginalPairs (up to 2).
  */
 export function autoPairStreams(
   primaryStreams: UpstreamStremioStream[],
@@ -454,6 +587,10 @@ export function autoPairStreams(
     options.audioKeywords && options.audioKeywords.length > 0
       ? options.audioKeywords
       : DEFAULT_AUDIO_KEYWORDS;
+  const badKeywords =
+    options.badKeywords && options.badKeywords.length > 0
+      ? options.badKeywords
+      : DEFAULT_BAD_KEYWORDS;
 
   const filterByEpisode = (streams: UpstreamStremioStream[]): UpstreamStremioStream[] => {
     if (!parseEpisodeId(options.contentId)) return streams;
@@ -464,17 +601,22 @@ export function autoPairStreams(
   const primary = filterByEpisode(primaryStreams);
   const secondary = secondaryAudioStreams ? filterByEpisode(secondaryAudioStreams) : null;
 
-  const rankedPrimary = rankStreams(primary, keywords, 'video');
+  const rankedPrimary = rankStreams(primary, keywords, 'video', badKeywords);
   // BR groups should be the second source (audio), never the first (video),
-  // unless there is no non-BR video at all.
+  // unless there is no non-BR video at all. Ad-injected releases are avoided
+  // when a clean alternative exists.
   const nonBrazilianVideos = rankedPrimary.filter((item) => !item.score.isBrazilianGroup);
-  const videoPool = nonBrazilianVideos.length > 0 ? nonBrazilianVideos : rankedPrimary;
+  const videoPoolBase = nonBrazilianVideos.length > 0 ? nonBrazilianVideos : rankedPrimary;
+  const cleanVideos = videoPoolBase.filter((item) => item.score.badKeywordHits === 0);
+  const videoPool = cleanVideos.length > 0 ? cleanVideos : videoPoolBase;
   const videoCandidates = videoPool.slice(0, 3);
 
   // The audio add-on can also provide a lighter 1080p/720p video fallback.
   // This is useful when the primary add-on only returns slow 4K remux/cast links.
   const secondaryVideoPool = secondary
-    ? rankStreams(secondary, keywords, 'video').filter((item) => !item.score.isBrazilianGroup)
+    ? rankStreams(secondary, keywords, 'video', badKeywords).filter(
+        (item) => !item.score.isBrazilianGroup
+      )
     : [];
   const fallbackVideoPool = [...videoPool];
   for (const item of secondaryVideoPool) {
@@ -515,12 +657,15 @@ export function autoPairStreams(
   let audioCandidates: RankedStream[];
   if (secondary && secondary.length > 0) {
     // A dedicated audio add-on is trusted: keep its own ranking, but size-aware.
-    audioCandidates = mergeAudioPool(rankStreams(secondary, keywords, 'audio'), 10, 4);
+    audioCandidates = mergeAudioPool(rankStreams(secondary, keywords, 'audio', badKeywords), 10, 4);
   } else {
-    const rankedAudio = rankStreams(primary, keywords, 'audio');
+    const rankedAudio = rankStreams(primary, keywords, 'audio', badKeywords);
     const tagged = rankedAudio.filter((item) => item.score.hasAudioTag || item.score.keywordHits > 0);
     audioCandidates = mergeAudioPool(tagged.length > 0 ? tagged : rankedAudio, 14, 6);
   }
+  // Prefer clean audio; keep the ad-injected ones only as a last resort.
+  const cleanAudio = audioCandidates.filter((item) => item.score.badKeywordHits === 0);
+  if (cleanAudio.length > 0) audioCandidates = cleanAudio;
 
   const combos: Array<{ video: RankedStream; audio: RankedStream; combined: number }> = [];
   for (const video of videoCandidates) {
@@ -612,5 +757,80 @@ export function autoPairStreams(
     }
   }
 
+  return pairs;
+}
+
+export interface OriginalPairOptions {
+  keywords?: string[];
+  badKeywords?: string[];
+  maxOriginal?: number;
+  format: OutputFormat;
+  contentId?: string;
+}
+
+/**
+ * Builds the original-language options (the release's own audio track).
+ * They are independent from the dubbed pairs: even when no compatible dub is
+ * found, the user still gets the best video releases with their native audio.
+ */
+export function buildOriginalPairs(
+  primaryStreams: UpstreamStremioStream[],
+  options: OriginalPairOptions
+): StreamPairConfig[] {
+  const maxOriginal = Math.max(0, options.maxOriginal ?? 2);
+  if (maxOriginal === 0) return [];
+  const keywords =
+    options.keywords && options.keywords.length > 0 ? options.keywords : DEFAULT_AUDIO_KEYWORDS;
+  const badKeywords =
+    options.badKeywords && options.badKeywords.length > 0
+      ? options.badKeywords
+      : DEFAULT_BAD_KEYWORDS;
+
+  const targetEpisode = parseEpisodeId(options.contentId);
+  let filtered = primaryStreams;
+  if (targetEpisode) {
+    const byEpisode = primaryStreams.filter((stream) =>
+      matchesRequestedEpisode(stream, options.contentId)
+    );
+    if (byEpisode.length > 0) filtered = byEpisode;
+  }
+
+  const ranked = rankStreams(filtered, keywords, 'video', badKeywords);
+  const nonBrazilian = ranked.filter((item) => !item.score.isBrazilianGroup);
+  const base = nonBrazilian.length > 0 ? nonBrazilian : ranked;
+  const clean = base.filter((item) => item.score.badKeywordHits === 0);
+  const pool = clean.length > 0 ? clean : base;
+
+  // "Original language" means the release's own audio, so skip releases whose
+  // name/metadata clearly says they are a PT-BR dub. If every candidate is a
+  // dub, keep them (playing their own audio is still a usable alternative).
+  const isClearlyDubbed = (item: RankedStream): boolean => {
+    const text = streamText(item.stream);
+    const declared = declaredLanguages(item.stream, text);
+    if (BRAZIL_AUDIO_RE.test(text)) return true;
+    if (declared.ptBr && !declared.nonPt) return true;
+    return false;
+  };
+  const originalOnly = pool.filter((item) => !isClearlyDubbed(item));
+  const originalPool = originalOnly.length > 0 ? originalOnly : pool;
+
+  const pairs: StreamPairConfig[] = [];
+  const seen = new Set<string>();
+  for (const video of originalPool) {
+    if (pairs.length >= maxOriginal) break;
+    const videoUrl = video.stream.url!;
+    if (seen.has(videoUrl)) continue;
+    seen.add(videoUrl);
+    pairs.push({
+      videoUrl,
+      audioUrl: videoUrl,
+      audioMode: 'original',
+      format: options.format,
+      audioOffsetMs: 0,
+      videoFilename: video.score.filename,
+      videoSize: video.score.size,
+      videoHeaders: video.stream.behaviorHints?.proxyHeaders?.request,
+    });
+  }
   return pairs;
 }

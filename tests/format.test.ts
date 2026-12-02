@@ -100,13 +100,53 @@ describe('stream title formatting', () => {
     };
 
     const streams = buildStreamsForPairs([pair], 'https://addon.example');
-    assert.equal(streams.length, 2);
-    assert.ok(streams[0].name.startsWith('🔄 HLS (seek rápido) · 24.50 GB + 2.1 GB'));
+    assert.equal(streams.length, 1);
+    assert.ok(streams[0].name.startsWith('🔄 Dublado PT-BR · 24.50 GB + 2.1 GB'));
     assert.ok(streams[0].title.includes('🎬 24.50 GB · Movie.2160p.mkv'));
     assert.ok(streams[0].title.includes('🔊 2.1 GB · Movie.DUBLADO.mkv'));
     assert.ok(streams[0].title.includes('HLS (seek nativo)'));
-    assert.ok(streams[1].name.startsWith('🔄 fMP4 (sem seek)'));
-    assert.ok(streams[1].title.includes('fMP4 (progressivo, sem seek)'));
+    assert.equal(streams[0].behaviorHints?.bingeGroup, 'audioswap-hls-dub-replace');
+  });
+
+  it('labels original-audio options and only offers HLS', () => {
+    const pair: StreamPairConfig = {
+      videoUrl: 'https://x.example/Movie.2160p.mkv',
+      audioUrl: 'https://x.example/Movie.2160p.mkv',
+      audioMode: 'original',
+      format: 'fmp4',
+      audioOffsetMs: 0,
+      videoFilename: 'Movie.2160p.mkv',
+      videoSize: '24.50 GB',
+    };
+
+    const streams = buildStreamsForPairs([pair], 'https://addon.example');
+    assert.equal(streams.length, 1);
+    assert.ok(streams[0].name.startsWith('🎬 Original (idioma da fonte) · 24.50 GB'));
+    assert.ok(streams[0].title.includes('Áudio original'));
+    assert.equal(streams[0].behaviorHints?.bingeGroup, 'audioswap-hls-original');
+    assert.ok(streams[0].url.includes('/hls/'));
+  });
+
+  it('caps the list at 2 originals and 3 dubbed options', () => {
+    const originals: StreamPairConfig[] = [0, 1, 2].map((index) => ({
+      videoUrl: `https://x.example/original-${index}.mkv`,
+      audioUrl: `https://x.example/original-${index}.mkv`,
+      audioMode: 'original',
+      format: 'fmp4',
+      audioOffsetMs: 0,
+    }));
+    const dubs: StreamPairConfig[] = [0, 1, 2, 3].map((index) => ({
+      videoUrl: `https://x.example/video-${index}.mkv`,
+      audioUrl: `https://x.example/dub-${index}.mkv`,
+      audioMode: 'replace',
+      format: 'fmp4',
+      audioOffsetMs: 0,
+    }));
+
+    const streams = buildStreamsForPairs([...originals, ...dubs], 'https://addon.example');
+    assert.equal(streams.length, 5);
+    assert.equal(streams.filter((stream) => stream.name.startsWith('🎬 Original')).length, 2);
+    assert.equal(streams.filter((stream) => stream.name.startsWith('🔄 Dublado PT-BR')).length, 3);
   });
 
   it('deduplicates identical pairs', () => {
@@ -118,9 +158,8 @@ describe('stream title formatting', () => {
       audioOffsetMs: 0,
     };
     const streams = buildStreamsForPairs([pair, { ...pair }], 'https://addon.example');
-    assert.equal(streams.length, 2);
+    assert.equal(streams.length, 1);
     assert.equal(streams[0].behaviorHints?.notWebReady, false);
-    assert.equal(streams[1].behaviorHints?.notWebReady, true);
     assert.ok(streams[0].title.includes('Novo áudio principal + original'));
   });
 });

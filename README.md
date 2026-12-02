@@ -19,16 +19,17 @@ Add-on compatível com o protocolo **Stremio** e clientes como **Nuvio (ExoPlaye
 
 ## Formatação dos streams no Stremio/Nuvio
 
-Cada par gera duas entradas, com nome curto e detalhes em até 3 linhas:
+A lista do Stremio/Nuvio agora é **só HLS** (o fMP4 progressivo não permite avançar/retroceder e foi removido das opções). Cada título mostra até **2 releases em idioma original** + até **3 alternativas dubladas**:
 
 ```text
-🔄 HLS (seek rápido) · 65.7 GB + 850 MB   <- nome: opção + tamanho de cada fonte
+🎬 Original (idioma da fonte) · 65.7 GB      <- melhor release com o áudio original
+🔄 Dublado PT-BR · 65.7 GB + 850 MB          <- mesma release com o áudio trocado
 🎬 65.7 GB · The.Matrix.1999...-FGT.mkv
 🔊 850 MB · Matrix.Dublado.PT-BR.mkv
-⚙️ Áudio trocado · HLS (seek nativo)       <- modo/contêiner (+ sync quando configurado)
+⚙️ Áudio trocado · HLS (seek nativo)          <- modo (+ sync quando configurado)
 ```
 
-Os pares HLS aparecem primeiro. No fim da lista ficam as versões `fMP4 (sem seek)`, que são progressivas do início e não suportam pular para outra posição.
+As opções originais vêm primeiro; as dubladas ficam como alternativas. Releases claramente dubladas (`DUBLADO`, `PT-BR` no nome) não entram como “original” quando existe uma release sem essa marca.
 
 - **Tamanho** vem de `behaviorHints.videoSize`; se não existir, é lido de `📦 24.5 GB` no título/descrição (ignorando `Mbps`).
 - **Filename** vem de `behaviorHints.filename`, depois da última linha da descrição que parece um arquivo de mídia, e por fim do parâmetro `file`/basename da URL.
@@ -42,11 +43,13 @@ Quando o add-on busca os streams no add-on de origem, ele monta os pares por pon
 - **Sincronia primeiro:** a fonte de áudio precisa ser o mesmo corte/edição do vídeo. Quando o add-on de origem informa a duração (`⏱️`), o add-on compara as durações e descarta fontes com diferença grande (ex.: 75s a mais). Sem duração, usa resolução, fonte (ATV/AMZN/BluRay) e grupo de release como proxy.
 - **Grupos brasileiros:** os grupos do perfil Nuvio **BR Best Quality** (regras Sterzeck) são tratados como fonte de áudio. Eles não são escolhidos como vídeo quando existe um vídeo de outro grupo. Como áudio, ganham prioridade quando o corte é compatível e o tamanho é próximo; se existir um arquivo **menor com duração/edição compatível**, ele vence o grupo BR. A lista fica em `src/brazilianGroups.ts`.
 - **Vídeo:** resolução (2160p > 1080p > 720p), fonte (REMUX > BluRay > WEB-DL > WEBRip), HDR e tamanho maior.
-- **Áudio:** depois da sincronia, exige uma marca de dublagem/dual/idioma (ou uma das palavras-chave configuradas) e prefere **1080p/720p com arquivo menor**, porque só a faixa de áudio é usada.
-- **Combinação:** os pares são ordenados pela soma das notas, com no máximo **2 pares por fonte** para variar. O padrão é **3 pares** (6 entradas no Stremio/Nuvio: 3× fMP4 + 3× HLS).
+- **Áudio:** depois da sincronia, exige uma marca de dublagem/idioma (ou uma das palavras-chave configuradas) e prefere **1080p/720p com arquivo menor**, porque só a faixa de áudio é usada.
+- **Combinação:** até **3 fontes dubladas** + até **2 releases em idioma original** (máximo de 5 entradas HLS). Os pares dublados são ordenados pela soma das notas, com no máximo **2 pares por fonte** para variar.
 - Se houver um add-on secundário só de áudio, ele é usado como fonte de áudio e o ranking de vídeo vem do add-on principal.
 - Streams sem marca de dublagem só são usados como áudio se nenhum candidato tiver a marca (ou se as palavras-chave não encontrarem nada).
-- **PT-BR x PT-PT:** o addon lê `behaviorHints.audioLanguages` e as bandeiras `🇧🇷`/`🇵🇹`. Quando as palavras-chave pedem português brasileiro, fontes PT-BR ganham prioridade e PT-PT é penalizado. Assim o áudio PT-PT do DMM não vence um dub PT-BR do add-on secundário.
+- **PT-BR x PT-PT:** o addon lê `behaviorHints.audioLanguages`, `languages`, `tags` e as bandeiras `🇧🇷`/`🇵🇹`. Quando as palavras-chave pedem português brasileiro, fontes PT-BR ganham prioridade e PT-PT é penalizado.
+- **`dual` x `dual-*`:** `dual` sozinho só indica duas faixas e **não** garante PT-BR. Variações como `dual-audio`, `dual-ptbr`, `dual-br` e `dual-pt` são tratadas como forte indício de áudio brasileiro. A tag `languages`/`audioLanguages` do add-on tem prioridade sobre o nome do arquivo.
+- **Keywords ruins:** termos como `propaganda`, `anúncio`, `comercial`, `promocional`, `patrocinado`, `ads`, `aviso` e `watermark` indicam releases com adicional/propaganda no início (que desalinha o áudio). Eles perdem muita pontuação e são evitados como fonte de áudio quando existe uma opção limpa. A lista é editável no `/configure`.
 - **Faixa de áudio:** no playback, o addon sonda as faixas do arquivo de áudio e mapeia a melhor faixa PT-BR/português (evita commentary/audiodescrição e prefere PT-BR a PT-PT), em vez de usar cegamente `1:a:0`.
 
 ### Add-on secundário de áudio
@@ -125,7 +128,7 @@ Para vídeo 4K, o caminho e o buffer da mídia importam mais que o caminho do ma
 - **Logs:** URLs privadas são substituídas por `[url]` e `sessionKey` vira um hash curto; tokens de debrid não aparecem nos logs.
 - **Limites:** `MAX_ACTIVE_SESSIONS` (16) e `MAX_FFMPEG_PROCESSES` (24) evitam esgotar CPU/RAM com sessões abertas.
 
-## Opções de saída: fMP4 (progressivo) x HLS x MKV x MPEG-TS
+## Modos de saída (a lista do Stremio usa apenas HLS)
 
 | Opção | Como o player recebe | Seek | Compatibilidade | Custo no servidor |
 | --- | --- | --- | --- | --- |
@@ -134,7 +137,7 @@ Para vídeo 4K, o caminho e o buffer da mídia importam mais que o caminho do ma
 | **MKV** (`/remux?format=mkv`) | Arquivo Matroska progressivo | Depende do player; `notWebReady` força player nativo | Ótimo em player nativo (Nuvio/VLC), ruim no Web | Igual ao fMP4 |
 | **MPEG-TS** (`/remux?format=ts`) | TS progressivo | Depende do player | Muito ampla, porém sem compressão de contêiner | Igual ao fMP4 |
 
-Resumo prático: use **HLS** para reprodução normal com seek (é o primeiro da lista). **fMP4** fica como alternativa de compatibilidade para reprodução sequencial, sem pular posição. **MKV/TS** são alternativas quando o player nativo reclama do HLS/fMP4.
+Resumo prático: a lista gerada para o Stremio/Nuvio tem **apenas HLS**, porque é o único modo com seek nativo. Os endpoints `/remux` (fMP4/MKV/TS) continuam existindo para uso direto/admin e diagnóstico, mas não aparecem mais como opções no player.
 
 ## Requisitos
 
@@ -217,13 +220,13 @@ No `docker-compose.yml`, a imagem publicada é `ghcr.io/${GHCR_OWNER:-viniciusss
 | `HLS_SEGMENT_DURATION` | `10` | Duração de cada segmento HLS. 10–12 reduz pausas; 6–8 inicia mais rápido, mas o player pede segmentos com mais frequência. |
 | `HLS_SEGMENT_CACHE_BYTES` | `268435456` | Cache em RAM dos segmentos HLS (256 MB). Evita regenerar o mesmo segmento em retries/seeks. |
 | `HLS_SEGMENT_CACHE_TTL_MS` | `600000` | Tempo de vida de cada segmento no cache (10 min). |
-| `DEFAULT_FORMAT` | `fmp4` | Contêiner padrão: `fmp4`, `mkv` ou `ts` |
+| `DEFAULT_FORMAT` | `fmp4` | Contêiner do `/remux` direto; a lista do Stremio é sempre HLS |
 | `DEFAULT_AUDIO_MODE` | `replace` | `replace`, `add` ou `add-keep-original` |
 
 ## Como Configurar e Testar
 
 1. **Interface Web (`/configure`):**
-   Acesse `http://localhost:7004/configure` (ou o domínio público), informe o **Admin Token** (`ADMIN_TOKEN` do `.env`) e preencha a URL do add-on de origem, o add-on secundário de áudio, as palavras-chave, o modo de áudio e o formato. As palavras-chave padrão são `dublado, pt-br, ptbr, portugues, brazilian` (dá para editar no campo).
+   Acesse `http://localhost:7004/configure` (ou o domínio público), informe o **Admin Token** (`ADMIN_TOKEN` do `.env`) e preencha a URL do add-on de origem, o add-on secundário de áudio, as palavras-chave, o modo de áudio e o formato. As palavras-chave padrão são `dublado, pt-br, ptbr, portugues, brazilian` e as keywords ruins padrão cobrem propaganda/adicional no início; ambas são editáveis.
    - Clique em **Gerar URL do Add-on** (a URL é assinada com HMAC) e em **Instalar no Stremio**, ou copie a URL do `/manifest.json` para o **Stremio**/**Nuvio**.
    - Sem o Admin Token, as APIs administrativas só funcionam via localhost.
 

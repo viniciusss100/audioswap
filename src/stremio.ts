@@ -6,7 +6,7 @@ import type { StreamPairConfig, StremioManifest, StremioStream } from './types.j
 export function buildManifest(): StremioManifest {
   return {
     id: 'community.audioswap.remux',
-    version: '1.4.0',
+    version: '1.5.0',
     name: 'audioswap',
     description:
       'Substitui ou injeta faixa de áudio combinando streams de um add-on Stremio sob demanda via HTTP Range requests e FFmpeg.',
@@ -26,19 +26,10 @@ function modeLabel(audioMode: StreamPairConfig['audioMode']): string {
       return 'Novo áudio principal + original';
     case 'add-keep-original':
       return 'Original + novo áudio secundário';
+    case 'original':
+      return 'Áudio original';
     default:
       return 'Áudio trocado';
-  }
-}
-
-function formatLabel(format: StreamPairConfig['format']): string {
-  switch (format) {
-    case 'mkv':
-      return 'MKV';
-    case 'ts':
-      return 'MPEG-TS';
-    default:
-      return 'fMP4';
   }
 }
 
@@ -56,53 +47,59 @@ export function buildStreamsForPairs(
   baseUrl: string
 ): StremioStream[] {
   const streams: StremioStream[] = [];
-  const remuxStreams: StremioStream[] = [];
   const seenUrls = new Set<string>();
+  let originals = 0;
+  let dubs = 0;
 
   for (const pair of pairs) {
-    const token = encodeStreamPairToken(pair);
-    const videoLine = sourceLine('🎬', pair.videoFilename, pair.videoSize, pair.videoUrl);
-    const audioLine = sourceLine('🔊', pair.audioFilename, pair.audioSize, pair.audioUrl);
-    const offsetPart = pair.audioOffsetMs !== 0 ? ` · sync ${pair.audioOffsetMs}ms` : '';
-    const headerLine = pair.title ? `📌 ${pair.title}\n` : '';
-    const summary = sizeSummary(pair);
+    const isOriginal = pair.audioMode === 'original';
+    // At most 2 original-language options and 3 dubbed alternatives.
+    if (isOriginal && originals >= 2) continue;
+    if (!isOriginal && dubs >= 3) continue;
 
-    // HLS On-Demand stream (native seek via Range requests per segment).
-    // Kept first: it is the only mode with reliable seek on ExoPlayer/Nuvio.
+    const token = encodeStreamPairToken(pair);
     const hlsUrl = `${baseUrl}/hls/${encodeURIComponent(token)}/playlist.m3u8`;
-    if (!seenUrls.has(hlsUrl)) {
-      seenUrls.add(hlsUrl);
+    if (seenUrls.has(hlsUrl)) continue;
+    seenUrls.add(hlsUrl);
+
+    const headerLine = pair.title ? `📌 ${pair.title}\n` : '';
+    const videoLine = sourceLine('🎬', pair.videoFilename, pair.videoSize, pair.videoUrl);
+    const videoSizeLabel = displaySize(pair.videoSize);
+    const summary = isOriginal
+      ? videoSizeLabel === '—'
+        ? 'tamanho ?'
+        : videoSizeLabel
+      : sizeSummary(pair);
+
+    if (isOriginal) {
       streams.push({
-        name: `🔄 HLS (seek rápido) · ${summary}`,
-        title: `${headerLine}${videoLine}\n${audioLine}\n⚙️ ${modeLabel(pair.audioMode)} · HLS (seek nativo)${offsetPart}`,
+        name: `🎬 Original (idioma da fonte) · ${summary}`,
+        title: `${headerLine}${videoLine}\n⚙️ Áudio original · HLS (seek nativo)`,
         url: hlsUrl,
         behaviorHints: {
           notWebReady: false,
-          bingeGroup: `audioswap-hls-${pair.audioMode}`,
+          bingeGroup: 'audioswap-hls-original',
         },
       });
+      originals += 1;
+      continue;
     }
 
-    // Progressive / Range-buffered remux. This mode does not support arbitrary
-    // seek: the player can only read sequentially from the start. fMP4 works on
-    // ExoPlayer/Web; MKV and MPEG-TS are marked notWebReady for native players.
-    const remuxUrl = `${baseUrl}/remux?token=${encodeURIComponent(token)}`;
-    if (!seenUrls.has(remuxUrl)) {
-      seenUrls.add(remuxUrl);
-      remuxStreams.push({
-        name: `🔄 ${formatLabel(pair.format)} (sem seek) · ${summary}`,
-        title: `${headerLine}${videoLine}\n${audioLine}\n⚙️ ${modeLabel(pair.audioMode)} · ${formatLabel(pair.format)} (progressivo, sem seek)${offsetPart}`,
-        url: remuxUrl,
-        behaviorHints: {
-          notWebReady: pair.format === 'mkv' || pair.format === 'ts',
-          bingeGroup: `audioswap-${pair.format}-${pair.audioMode}`,
-        },
-      });
-    }
+    const audioLine = sourceLine('🔊', pair.audioFilename, pair.audioSize, pair.audioUrl);
+    const offsetPart = pair.audioOffsetMs !== 0 ? ` · sync ${pair.audioOffsetMs}ms` : '';
+    streams.push({
+      name: `🔄 Dublado PT-BR · ${summary}`,
+      title: `${headerLine}${videoLine}\n${audioLine}\n⚙️ ${modeLabel(pair.audioMode)} · HLS (seek nativo)${offsetPart}`,
+      url: hlsUrl,
+      behaviorHints: {
+        notWebReady: false,
+        bingeGroup: `audioswap-hls-dub-${pair.audioMode}`,
+      },
+    });
+    dubs += 1;
   }
 
-  // HLS first: it is the seek-friendly mode. Progressive remuxes stay at the end.
-  return [...streams, ...remuxStreams];
+  return streams;
 }
 
 export function renderConfigureHtml(config: AppConfig, existingConfigToken?: string): string {
@@ -183,6 +180,12 @@ export function renderConfigureHtml(config: AppConfig, existingConfigToken?: str
       <label for="audioKeywords">Palavras-chave para identificar faixas de áudio (separadas por vírgula)</label>
       <input id="audioKeywords" type="text" value="dublado, pt-br, ptbr, portugues, brazilian" />
 
+      <label for="badKeywords">Palavras-chave ruins (evitar releases com propaganda/adicional no início)</label>
+      <input id="badKeywords" type="text" value="propaganda, anuncio, anúncio, comercial, promocional, promo, patrocinado, patrocínio, ads, aviso, watermark" />
+
+      <!-- The Stremio list is HLS-only now (fMP4 cannot seek); kept hidden for /remux. -->
+      <input id="format" type="hidden" value="fmp4" />
+
       <div class="row">
         <div>
           <label for="audioMode">Modo de Áudio</label>
@@ -190,14 +193,7 @@ export function renderConfigureHtml(config: AppConfig, existingConfigToken?: str
             <option value="replace">Substituir áudio original (só o novo)</option>
             <option value="add">Novo áudio principal + manter original</option>
             <option value="add-keep-original">Manter original + novo áudio secundário</option>
-          </select>
-        </div>
-        <div>
-          <label for="format">Contêiner (/remux)</label>
-          <select id="format">
-            <option value="fmp4">fMP4 — progressivo (ExoPlayer/Web)</option>
-            <option value="mkv">MKV — player nativo</option>
-            <option value="ts">MPEG-TS — compatibilidade ampla</option>
+            <option value="original">Somente áudio original (sem troca)</option>
           </select>
         </div>
         <div>
@@ -320,11 +316,14 @@ export function renderConfigureHtml(config: AppConfig, existingConfigToken?: str
       const audioAddonManifestUrl = document.getElementById('audioAddonManifestUrl').value.trim();
       const keywordsRaw = document.getElementById('audioKeywords').value;
       const audioKeywords = keywordsRaw.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+      const badKeywordsRaw = document.getElementById('badKeywords').value;
+      const badKeywords = badKeywordsRaw.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
 
       const cfg = {
         upstreamManifestUrl: upstreamManifestUrl || undefined,
         audioAddonManifestUrl: audioAddonManifestUrl || undefined,
         audioKeywords,
+        badKeywords,
         defaultAudioMode: document.getElementById('audioMode').value,
         defaultFormat: document.getElementById('format').value,
         defaultAudioOffsetMs: Number(document.getElementById('audioOffsetMs').value || 0),
@@ -580,6 +579,7 @@ export function renderConfigureHtml(config: AppConfig, existingConfigToken?: str
             ? 'dublado, pt-br, ptbr, portugues, brazilian'
             : parsed.audioKeywords.join(', ');
         }
+        if (Array.isArray(parsed.badKeywords)) document.getElementById('badKeywords').value = parsed.badKeywords.join(', ');
         if (parsed.defaultAudioMode) document.getElementById('audioMode').value = parsed.defaultAudioMode;
         if (parsed.defaultFormat) document.getElementById('format').value = parsed.defaultFormat;
         if (parsed.defaultAudioOffsetMs !== undefined) document.getElementById('audioOffsetMs').value = parsed.defaultAudioOffsetMs;

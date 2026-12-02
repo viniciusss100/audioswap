@@ -24,7 +24,12 @@ import { SegmentCache } from './segmentCache.js';
 import { PairStore } from './store.js';
 import { buildManifest, buildStreamsForPairs, renderConfigureHtml } from './stremio.js';
 import type { AddonUserConfig, StreamPairConfig } from './types.js';
-import { autoPairStreams, fetchUpstreamStreams, normalizeManifestBaseUrl } from './upstreamAddon.js';
+import {
+  autoPairStreams,
+  buildOriginalPairs,
+  fetchUpstreamStreams,
+  normalizeManifestBaseUrl,
+} from './upstreamAddon.js';
 
 function resolvePairFromRequest(
   req: Request,
@@ -329,10 +334,18 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
           .map((keyword) => keyword.trim().toLowerCase().slice(0, 40))
       : undefined;
 
+    const badKeywords = Array.isArray(body.badKeywords)
+      ? body.badKeywords
+          .filter((keyword): keyword is string => typeof keyword === 'string' && keyword.trim().length > 0)
+          .slice(0, 40)
+          .map((keyword) => keyword.trim().toLowerCase().slice(0, 40))
+      : undefined;
+
     const token = encodeAddonConfig({
       upstreamManifestUrl: upstream || undefined,
       audioAddonManifestUrl: audioAddon || undefined,
       audioKeywords: keywords,
+      badKeywords,
       defaultAudioMode: normalizeAudioMode(body.defaultAudioMode, config.defaultAudioMode),
       defaultFormat: normalizeOutputFormat(body.defaultFormat, config.defaultFormat),
       defaultAudioOffsetMs: normalizeOffsetMs(body.defaultAudioOffsetMs),
@@ -460,13 +473,27 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
     const primaryRaw =
       primary.length === 0 && upstreamUrl ? await fetchRawStreamStats(upstreamUrl, type, id, config) : null;
 
-    const pairs = autoPairStreams(primary, secondary, {
-      audioMode: decodedConfig?.defaultAudioMode || config.defaultAudioMode,
-      format: decodedConfig?.defaultFormat || config.defaultFormat,
-      audioOffsetMs: decodedConfig?.defaultAudioOffsetMs || 0,
-      audioKeywords: decodedConfig?.audioKeywords,
+    const requestedMode = decodedConfig?.defaultAudioMode || config.defaultAudioMode;
+    const requestedFormat = decodedConfig?.defaultFormat || config.defaultFormat;
+    const pairs =
+      requestedMode === 'original'
+        ? []
+        : autoPairStreams(primary, secondary, {
+            audioMode: requestedMode,
+            format: requestedFormat,
+            audioOffsetMs: decodedConfig?.defaultAudioOffsetMs || 0,
+            audioKeywords: decodedConfig?.audioKeywords,
+            badKeywords: decodedConfig?.badKeywords,
+            contentId: id,
+          });
+    const originals = buildOriginalPairs(primary, {
+      keywords: decodedConfig?.audioKeywords,
+      badKeywords: decodedConfig?.badKeywords,
+      maxOriginal: 2,
+      format: requestedFormat,
       contentId: id,
     });
+    const allPairs = [...originals, ...pairs];
 
     res.json({
       type,
@@ -484,10 +511,12 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
         raw: secondaryRaw,
       },
       keywords: decodedConfig?.audioKeywords || null,
-      pairs: pairs.map((pair) => ({
+      badKeywords: decodedConfig?.badKeywords || null,
+      pairs: allPairs.map((pair) => ({
         video: pair.videoFilename,
         audio: pair.audioFilename,
         audioSize: pair.audioSize,
+        mode: pair.audioMode,
       })),
     });
   });
@@ -615,11 +644,25 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
         );
       }
 
-      const autoPaired = autoPairStreams(primaryStreams, secondaryAudioStreams, {
-        audioMode: decodedConfig?.defaultAudioMode || config.defaultAudioMode,
-        format: decodedConfig?.defaultFormat || config.defaultFormat,
-        audioOffsetMs: decodedConfig?.defaultAudioOffsetMs || 0,
-        audioKeywords: decodedConfig?.audioKeywords,
+      const requestedMode = decodedConfig?.defaultAudioMode || config.defaultAudioMode;
+      const requestedFormat = decodedConfig?.defaultFormat || config.defaultFormat;
+      const autoPaired =
+        requestedMode === 'original'
+          ? []
+          : autoPairStreams(primaryStreams, secondaryAudioStreams, {
+              audioMode: requestedMode,
+              format: requestedFormat,
+              audioOffsetMs: decodedConfig?.defaultAudioOffsetMs || 0,
+              audioKeywords: decodedConfig?.audioKeywords,
+              badKeywords: decodedConfig?.badKeywords,
+              contentId: id,
+            });
+      // Up to 2 original-language options, independent from the dubbed pairs.
+      const originals = buildOriginalPairs(primaryStreams, {
+        keywords: decodedConfig?.audioKeywords,
+        badKeywords: decodedConfig?.badKeywords,
+        maxOriginal: 2,
+        format: requestedFormat,
         contentId: id,
       });
       logger.info('Upstream streams fetched', {
@@ -630,8 +673,9 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
         primaryCount: primaryStreams.length,
         secondaryCount: secondaryAudioStreams?.length ?? 0,
         autoPairs: autoPaired.length,
+        originalPairs: originals.length,
       });
-      pairs.push(...autoPaired);
+      pairs.push(...originals, ...autoPaired);
     }
 
     // 4. Optional direct query param pair
