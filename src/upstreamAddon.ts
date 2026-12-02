@@ -155,7 +155,7 @@ export function extractStreamMetadata(s: UpstreamStremioStream): { filename: str
 }
 
 const AUDIO_TAG_RE =
-  /\b(dub|dublado|dubbed|dual|duplo|pt[- ]?br|ptbr|portugues|português|nacional|latam|latino|espanol|espanhol)\b/i;
+  /\b(dub|dublado|dubbed|dual|duplo|pt[- ]?br|ptbr|portugues|português|nacional|brazilian|latam|latino|espanol|espanhol)\b/i;
 const BRAZIL_AUDIO_RE = /🇧🇷|pt[- ]?br|ptbr|dublado|nacional|brasil|brazil|brazilian/i;
 const PORTUGAL_AUDIO_RE = /🇵🇹|pt[- ]?pt|ptpt/i;
 
