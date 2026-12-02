@@ -181,7 +181,7 @@ export function renderConfigureHtml(config: AppConfig, existingConfigToken?: str
       <input id="audioAddonManifestUrl" type="url" placeholder="Deixe vazio para parear streams do mesmo add-on acima" />
 
       <label for="audioKeywords">Palavras-chave para identificar faixas de áudio (separadas por vírgula)</label>
-      <input id="audioKeywords" type="text" value="dub, dublado, pt-br, ptbr, portugues, português, dual" />
+      <input id="audioKeywords" type="text" value="dublado, pt-br, ptbr, portugues, brazilian" />
 
       <div class="row">
         <div>

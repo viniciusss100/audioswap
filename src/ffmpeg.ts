@@ -8,6 +8,10 @@ export interface BuildFfmpegArgsOptions {
   pair: StreamPairConfig;
   config: AppConfig;
   startSeconds?: number;
+  /** Seek position to use for both inputs. Defaults to `startSeconds`; HLS
+   * passes the video keyframe at/before the segment boundary so the copied
+   * video and the transcoded audio start on the same frame. */
+  seekSeconds?: number;
   durationSeconds?: number;
   outputFormatOverride?: OutputFormat;
   hlsTimestampOffset?: number;
@@ -76,8 +80,9 @@ export function buildInputNetworkArgs(
  * directly to the target timestamp without downloading the entire file.
  */
 export function buildFfmpegArgs(options: BuildFfmpegArgsOptions): string[] {
-  const { pair, config, startSeconds, durationSeconds, outputFormatOverride, hlsTimestampOffset, audioStreamIndex, localAudioPath } = options;
+  const { pair, config, startSeconds, seekSeconds, durationSeconds, outputFormatOverride, hlsTimestampOffset, audioStreamIndex, localAudioPath } = options;
   const format = outputFormatOverride || pair.format;
+  const seekTarget = typeof seekSeconds === 'number' ? seekSeconds : startSeconds;
   const audioMap = localAudioPath
     ? '1:a:0'
     : typeof audioStreamIndex === 'number'
@@ -87,8 +92,8 @@ export function buildFfmpegArgs(options: BuildFfmpegArgsOptions): string[] {
 
   const videoInputArgs = buildInputNetworkArgs(pair.videoUrl, config, pair.videoHeaders);
   args.push(...videoInputArgs);
-  if (startSeconds && startSeconds > 0) {
-    args.push('-ss', startSeconds.toFixed(3));
+  if (seekTarget && seekTarget > 0) {
+    args.push('-ss', seekTarget.toFixed(3));
   }
   args.push('-i', pair.videoUrl);
 
@@ -97,8 +102,8 @@ export function buildFfmpegArgs(options: BuildFfmpegArgsOptions): string[] {
       '-protocol_whitelist', 'file,pipe',
       '-format_whitelist', 'matroska,webm,mov,mp4,m4a,3gp,3g2,mj2'
     );
-    if (startSeconds && startSeconds > 0) {
-      args.push('-ss', startSeconds.toFixed(3));
+    if (seekTarget && seekTarget > 0) {
+      args.push('-ss', seekTarget.toFixed(3));
     }
     if (pair.audioOffsetMs !== 0) {
       args.push('-itsoffset', (pair.audioOffsetMs / 1000).toFixed(3));
@@ -107,8 +112,8 @@ export function buildFfmpegArgs(options: BuildFfmpegArgsOptions): string[] {
   } else {
     const audioInputArgs = buildInputNetworkArgs(pair.audioUrl, config, pair.audioHeaders);
     args.push(...audioInputArgs);
-    if (startSeconds && startSeconds > 0) {
-      args.push('-ss', startSeconds.toFixed(3));
+    if (seekTarget && seekTarget > 0) {
+      args.push('-ss', seekTarget.toFixed(3));
     }
     if (pair.audioOffsetMs !== 0) {
       args.push('-itsoffset', (pair.audioOffsetMs / 1000).toFixed(3));

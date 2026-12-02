@@ -3,6 +3,7 @@ import { getLocalAudioPath } from './audioExtractor.js';
 import { selectAudioTrackIndex } from './audioTrack.js';
 import type { AppConfig } from './config.js';
 import { buildFfmpegArgs, spawnManagedFfmpeg } from './ffmpeg.js';
+import { findVideoKeyframeAtOrBefore } from './keyframes.js';
 import type { Logger } from './logger.js';
 import { probeMediaUrl } from './probe.js';
 import type { SegmentCache } from './segmentCache.js';
@@ -99,10 +100,35 @@ export async function handleHlsSegment(
   );
   const localAudioPath = await getLocalAudioPath(pair, config, logger);
 
+  // With stream-copied video, `-ss` can only start at a keyframe. Seek the
+  // audio to that same keyframe so both streams begin on the same frame; using
+  // the nominal boundary for audio leaves a keyframe-sized A/V gap per segment.
+  let seekSeconds = startSeconds;
+  if (startSeconds > 0) {
+    const keyframe = await findVideoKeyframeAtOrBefore(
+      pair.videoUrl,
+      startSeconds,
+      config,
+      logger,
+      pair.videoHeaders
+    );
+    const delta = startSeconds - keyframe;
+    if (keyframe >= 0 && delta <= segDur) {
+      seekSeconds = keyframe;
+    } else {
+      logger.debug('Ignoring distant keyframe for HLS segment', {
+        segment: segmentIndex,
+        startSeconds,
+        keyframe,
+      });
+    }
+  }
+
   const args = buildFfmpegArgs({
     pair,
     config,
     startSeconds,
+    seekSeconds,
     durationSeconds: segDur,
     outputFormatOverride: 'ts',
     hlsTimestampOffset: startSeconds,

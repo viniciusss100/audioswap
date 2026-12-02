@@ -15,6 +15,7 @@ import {
 } from './encoding.js';
 import { getActiveFfmpegCount, killAllActiveFfmpeg } from './ffmpeg.js';
 import { handleHlsPlaylist, handleHlsSegment } from './hls.js';
+import { clearKeyframeCache } from './keyframes.js';
 import type { Logger } from './logger.js';
 import { clearProbeCache, checkUpstreamRangeSupport, probeMediaUrl } from './probe.js';
 import { RemuxSessionManager } from './rangeSession.js';
@@ -287,12 +288,14 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
     const segments = segmentCache.clear();
     const probes = clearProbeCache();
     const tracks = clearAudioTrackCache();
+    const keyframes = clearKeyframeCache();
     const audio = await clearAudioCache(config, logger);
     res.json({
       ok: true,
       segmentsCleared: segments,
       probesCleared: probes,
       audioTrackProbesCleared: tracks,
+      keyframesCleared: keyframes,
       audioFilesCleared: audio.files,
       audioBytesCleared: audio.bytes,
     });

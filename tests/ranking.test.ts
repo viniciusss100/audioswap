@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { isBrazilianReleaseGroup } from '../src/brazilianGroups.js';
 import {
+  DEFAULT_AUDIO_KEYWORDS,
   autoPairStreams,
   matchesRequestedEpisode,
   parseEpisodeId,
@@ -340,5 +341,18 @@ describe('episode filtering', () => {
     assert.ok(pairs.length >= 1);
     assert.ok(pairs.every((pair) => pair.audioUrl !== wrongDub.url));
     assert.ok(pairs.some((pair) => pair.audioUrl === rightDub.url));
+  });
+});
+
+
+describe('default audio keywords', () => {
+  it('uses the requested PT-BR keyword set exactly', () => {
+    assert.deepEqual(DEFAULT_AUDIO_KEYWORDS, [
+      'dublado',
+      'pt-br',
+      'ptbr',
+      'portugues',
+      'brazilian',
+    ]);
   });
 });

@@ -101,6 +101,7 @@ Para vídeo 4K, o caminho e o buffer da mídia importam mais que o caminho do ma
   tcp_nodelay on;
   ```
 - **Segmentos de 10s:** cada requisição entrega 10s de reprodução (contra 6s antes), reduzindo a frequência com que o player pausa. O primeiro segmento demora um pouco mais para ficar pronto; com áudio local, o teste 1080p gerou um segmento de 10s em ~4–5s. Se a origem for muito lenta, use 8s.
+- **Sincronia por keyframe:** como o vídeo é copiado sem reencode (`-c:v copy`), um `-ss` só consegue começar no keyframe anterior. O addon descobre esse keyframe com uma leitura curta do índice (`ffprobe -read_intervals`) e busca o áudio no mesmo ponto, para que vídeo e áudio comecem no mesmo frame em cada segmento. Antes, o áudio era buscado no ponto nominal do segmento e ficava alguns segundos à frente/atrás do vídeo logo após cada fronteira. Se o keyframe estiver a mais de um segmento de distância, o addon mantém o ponto nominal para não repetir conteúdo.
 - **Cache de segmentos HLS:** segmentos gerados ficam em RAM (`HLS_SEGMENT_CACHE_BYTES`, 256 MB / 10 min). Se o player repetir o mesmo segmento após um stall ou seek, ele é servido na hora, sem reiniciar o `ffmpeg`.
 - **Extração local de áudio:** a faixa PT-BR escolhida é extraída em background para um `.mka` em `data/audio-cache`. Enquanto extrai, os segmentos usam o áudio remoto; quando o arquivo fica pronto, passam a usar o áudio local (seek rápido e sem depender da origem de áudio a cada segmento). O cache tem TTL e limite de tamanho.
 - **Cloudflare + segmentos lentos:** o addon envia os headers do segmento imediatamente. Sem isso, o Cloudflare devolvia 502 quando o `ffmpeg` demorava >15s para o primeiro byte. Se o player desistir, a geração continua em background e o próximo retry vem do cache.
@@ -222,7 +223,7 @@ No `docker-compose.yml`, a imagem publicada é `ghcr.io/${GHCR_OWNER:-viniciusss
 ## Como Configurar e Testar
 
 1. **Interface Web (`/configure`):**
-   Acesse `http://localhost:7004/configure` (ou o domínio público), informe o **Admin Token** (`ADMIN_TOKEN` do `.env`) e preencha a URL do add-on de origem, o add-on secundário de áudio, as palavras-chave, o modo de áudio e o formato.
+   Acesse `http://localhost:7004/configure` (ou o domínio público), informe o **Admin Token** (`ADMIN_TOKEN` do `.env`) e preencha a URL do add-on de origem, o add-on secundário de áudio, as palavras-chave, o modo de áudio e o formato. As palavras-chave padrão são `dublado, pt-br, ptbr, portugues, brazilian` (dá para editar no campo).
    - Clique em **Gerar URL do Add-on** (a URL é assinada com HMAC) e em **Instalar no Stremio**, ou copie a URL do `/manifest.json` para o **Stremio**/**Nuvio**.
    - Sem o Admin Token, as APIs administrativas só funcionam via localhost.
 

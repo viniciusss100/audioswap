@@ -87,7 +87,8 @@ describe('Stremio Audio Swap end-to-end streaming', () => {
       '-y',
       '-f', 'lavfi', '-i', 'testsrc=duration=4:size=160x120:rate=15',
       '-f', 'lavfi', '-i', 'sine=frequency=440:duration=4',
-      '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '30', '-keyint_min', '30',
+      '-force_key_frames', 'expr:gte(t,n_forced*2)', '-c:a', 'aac',
       '-movflags', '+faststart',
       videoFile,
     ]);
@@ -114,7 +115,7 @@ describe('Stremio Audio Swap end-to-end streaming', () => {
     const config = loadConfig({
       PORT: '0',
       LOG_LEVEL: 'error',
-      HLS_SEGMENT_DURATION: '2',
+      HLS_SEGMENT_DURATION: '3',
       SESSION_IDLE_MS: '5000',
       STORE_PATH: path.join(tmpDir, 'pairs.json'),
     });
@@ -231,6 +232,26 @@ describe('Stremio Audio Swap end-to-end streaming', () => {
     const parsed = JSON.parse(stdout) as { streams: Array<{ codec_type: string; codec_name: string }> };
     assert.ok(parsed.streams.some((s) => s.codec_type === 'video' && s.codec_name === 'h264'));
     assert.ok(parsed.streams.some((s) => s.codec_type === 'audio' && s.codec_name === 'aac'));
+
+    // Audio must start on the same frame as the stream-copied video. With a
+    // 3s segment boundary and keyframes every 2s the video keyframe is at 2s;
+    // seeking only the audio to 3s used to leave a ~1s A/V gap.
+    const starts = await execFileAsync('ffprobe', [
+      '-v', 'error',
+      '-show_entries', 'stream=codec_type,start_time',
+      '-of', 'json',
+      segPath,
+    ]);
+    const startInfo = JSON.parse(starts.stdout) as {
+      streams: Array<{ codec_type: string; start_time?: string }>;
+    };
+    const videoStart = Number(startInfo.streams.find((s) => s.codec_type === 'video')?.start_time);
+    const audioStart = Number(startInfo.streams.find((s) => s.codec_type === 'audio')?.start_time);
+    assert.ok(Number.isFinite(videoStart) && Number.isFinite(audioStart));
+    assert.ok(
+      Math.abs(videoStart - audioStart) < 0.15,
+      `A/V start mismatch: video=${videoStart} audio=${audioStart}`
+    );
 
     // Ensure no orphan ffmpeg processes remain after segment finishes
     await new Promise((r) => setTimeout(r, 100));

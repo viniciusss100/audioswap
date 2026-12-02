@@ -54,4 +54,27 @@ describe('buildFfmpegArgs', () => {
     assert.ok(args.includes('0:a?'));
     assert.equal(args[args.indexOf('-output_ts_offset') + 1], '120.000');
   });
+
+  it('uses the keyframe seek for both inputs while keeping the playlist offset', () => {
+    const args = buildFfmpegArgs({
+      pair: {
+        videoUrl: 'https://example.com/movie.mkv',
+        audioUrl: 'https://example.com/dub.mp4',
+        audioMode: 'replace',
+        format: 'ts',
+        audioOffsetMs: 0,
+      },
+      config,
+      startSeconds: 120,
+      seekSeconds: 118.021,
+      durationSeconds: 20,
+      hlsTimestampOffset: 120,
+    });
+
+    const ssIndices = args.reduce<number[]>((acc, val, idx) => (val === '-ss' ? [...acc, idx] : acc), []);
+    assert.equal(ssIndices.length, 2);
+    assert.equal(args[ssIndices[0] + 1], '118.021');
+    assert.equal(args[ssIndices[1] + 1], '118.021');
+    assert.equal(args[args.indexOf('-output_ts_offset') + 1], '120.000');
+  });
 });
