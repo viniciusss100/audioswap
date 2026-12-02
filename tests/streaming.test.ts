@@ -163,7 +163,7 @@ describe('Stremio Audio Swap end-to-end streaming', () => {
     assert.ok(html.includes('value="dublado, pt-br, ptbr, portugues, brazilian"'));
     assert.ok(!html.includes('value="dub, dublado, pt-br, ptbr, portugues, português, dual"'));
     assert.ok(html.includes('id="badKeywords"'));
-    assert.ok(html.includes('propaganda, anuncio'));
+    assert.ok(html.includes('luanharper, hditunes, dual-lat'));
   });
 
   it('supports HEAD and 206 Partial Content sequential Range requests on /remux without orphan processes', async () => {
@@ -343,6 +343,20 @@ describe('Stremio Audio Swap end-to-end streaming', () => {
       assert.ok(body.streams[1].name.includes('Dublado PT-BR'));
       assert.ok(body.streams[1].title.includes('🔊 2.1 GB · Movie.1080p.DUBLADO.PT-BR.mp4'));
       assert.ok(body.streams.every((stream) => stream.url.includes('/hls/')));
+
+      // Even with defaultAudioMode=original, the list must keep the dubbed
+      // alternatives (2 original + 3 dubbed, not original-only).
+      const originalCfg = encodeAddonConfig({
+        upstreamManifestUrl: `http://127.0.0.1:${upPort}/manifest.json`,
+        audioKeywords: ['dublado', 'pt-br'],
+        defaultAudioMode: 'original',
+        defaultFormat: 'fmp4',
+      });
+      const mixedRes = await fetch(`${addonBaseUrl}/${originalCfg}/stream/movie/tt0133093.json`);
+      const mixedBody = (await mixedRes.json()) as { streams: Array<{ name: string }> };
+      assert.equal(mixedBody.streams.length, 2);
+      assert.ok(mixedBody.streams[0].name.includes('Original'));
+      assert.ok(mixedBody.streams[1].name.includes('Dublado PT-BR'));
 
       // Also test saving a pair via /api/pairs and retrieving it on /stream/movie/tt9999999.json
       const saveRes = await fetch(`${addonBaseUrl}/api/pairs`, {

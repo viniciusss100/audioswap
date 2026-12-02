@@ -49,7 +49,7 @@ Quando o add-on busca os streams no add-on de origem, ele monta os pares por pon
 - Streams sem marca de dublagem só são usados como áudio se nenhum candidato tiver a marca (ou se as palavras-chave não encontrarem nada).
 - **PT-BR x PT-PT:** o addon lê `behaviorHints.audioLanguages`, `languages`, `tags` e as bandeiras `🇧🇷`/`🇵🇹`. Quando as palavras-chave pedem português brasileiro, fontes PT-BR ganham prioridade e PT-PT é penalizado.
 - **`dual` x `dual-*`:** `dual` sozinho só indica duas faixas e **não** garante PT-BR. Variações como `dual-audio`, `dual-ptbr`, `dual-br` e `dual-pt` são tratadas como forte indício de áudio brasileiro. A tag `languages`/`audioLanguages` do add-on tem prioridade sobre o nome do arquivo.
-- **Keywords ruins:** termos como `propaganda`, `anúncio`, `comercial`, `promocional`, `patrocinado`, `ads`, `aviso` e `watermark` indicam releases com adicional/propaganda no início (que desalinha o áudio). Eles perdem muita pontuação e são evitados como fonte de áudio quando existe uma opção limpa. A lista é editável no `/configure`.
+- **Keywords ruins:** uploaders/releases que costumam inserir propaganda no início (o que desalinha o áudio) perdem muita pontuação e são evitados como fonte de áudio quando existe uma opção limpa. A lista vem de `BAD_KEYWORDS` no `.env` (padrão: `luanharper,hditunes,dual-lat`); também é editável no `/configure`. Para incluir termos de propaganda, basta adicioná-los na mesma variável, separados por vírgula.
 - **Faixa de áudio:** no playback, o addon sonda as faixas do arquivo de áudio e mapeia a melhor faixa PT-BR/português (evita commentary/audiodescrição e prefere PT-BR a PT-PT), em vez de usar cegamente `1:a:0`.
 
 ### Add-on secundário de áudio
@@ -222,11 +222,12 @@ No `docker-compose.yml`, a imagem publicada é `ghcr.io/${GHCR_OWNER:-viniciusss
 | `HLS_SEGMENT_CACHE_TTL_MS` | `600000` | Tempo de vida de cada segmento no cache (10 min). |
 | `DEFAULT_FORMAT` | `fmp4` | Contêiner do `/remux` direto; a lista do Stremio é sempre HLS |
 | `DEFAULT_AUDIO_MODE` | `replace` | `replace`, `add` ou `add-keep-original` |
+| `BAD_KEYWORDS` | `luanharper,hditunes,dual-lat` | Uploaders/releases com propaganda ou sincronia ruim; separados por vírgula |
 
 ## Como Configurar e Testar
 
 1. **Interface Web (`/configure`):**
-   Acesse `http://localhost:7004/configure` (ou o domínio público), informe o **Admin Token** (`ADMIN_TOKEN` do `.env`) e preencha a URL do add-on de origem, o add-on secundário de áudio, as palavras-chave, o modo de áudio e o formato. As palavras-chave padrão são `dublado, pt-br, ptbr, portugues, brazilian` e as keywords ruins padrão cobrem propaganda/adicional no início; ambas são editáveis.
+   Acesse `http://localhost:7004/configure` (ou o domínio público), informe o **Admin Token** (`ADMIN_TOKEN` do `.env`) e preencha a URL do add-on de origem, o add-on secundário de áudio, as palavras-chave, o modo de áudio e o formato. As palavras-chave padrão são `dublado, pt-br, ptbr, portugues, brazilian`; as keywords ruins vêm de `BAD_KEYWORDS` (`luanharper,hditunes,dual-lat`) e ambas são editáveis.
    - Clique em **Gerar URL do Add-on** (a URL é assinada com HMAC) e em **Instalar no Stremio**, ou copie a URL do `/manifest.json` para o **Stremio**/**Nuvio**.
    - Sem o Admin Token, as APIs administrativas só funcionam via localhost.
 

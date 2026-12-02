@@ -334,12 +334,13 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
           .map((keyword) => keyword.trim().toLowerCase().slice(0, 40))
       : undefined;
 
-    const badKeywords = Array.isArray(body.badKeywords)
+    const parsedBadKeywords = Array.isArray(body.badKeywords)
       ? body.badKeywords
           .filter((keyword): keyword is string => typeof keyword === 'string' && keyword.trim().length > 0)
           .slice(0, 40)
           .map((keyword) => keyword.trim().toLowerCase().slice(0, 40))
-      : undefined;
+      : [];
+    const badKeywords = parsedBadKeywords.length > 0 ? parsedBadKeywords : config.badKeywords;
 
     const token = encodeAddonConfig({
       upstreamManifestUrl: upstream || undefined,
@@ -474,21 +475,23 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
       primary.length === 0 && upstreamUrl ? await fetchRawStreamStats(upstreamUrl, type, id, config) : null;
 
     const requestedMode = decodedConfig?.defaultAudioMode || config.defaultAudioMode;
+    const dubbedMode = requestedMode === 'original' ? 'replace' : requestedMode;
     const requestedFormat = decodedConfig?.defaultFormat || config.defaultFormat;
-    const pairs =
-      requestedMode === 'original'
-        ? []
-        : autoPairStreams(primary, secondary, {
-            audioMode: requestedMode,
-            format: requestedFormat,
-            audioOffsetMs: decodedConfig?.defaultAudioOffsetMs || 0,
-            audioKeywords: decodedConfig?.audioKeywords,
-            badKeywords: decodedConfig?.badKeywords,
-            contentId: id,
-          });
+    const badKeywords =
+      decodedConfig?.badKeywords && decodedConfig.badKeywords.length > 0
+        ? decodedConfig.badKeywords
+        : config.badKeywords;
+    const pairs = autoPairStreams(primary, secondary, {
+      audioMode: dubbedMode,
+      format: requestedFormat,
+      audioOffsetMs: decodedConfig?.defaultAudioOffsetMs || 0,
+      audioKeywords: decodedConfig?.audioKeywords,
+      badKeywords,
+      contentId: id,
+    });
     const originals = buildOriginalPairs(primary, {
       keywords: decodedConfig?.audioKeywords,
-      badKeywords: decodedConfig?.badKeywords,
+      badKeywords,
       maxOriginal: 2,
       format: requestedFormat,
       contentId: id,
@@ -511,7 +514,7 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
         raw: secondaryRaw,
       },
       keywords: decodedConfig?.audioKeywords || null,
-      badKeywords: decodedConfig?.badKeywords || null,
+      badKeywords: badKeywords.length > 0 ? badKeywords : null,
       pairs: allPairs.map((pair) => ({
         video: pair.videoFilename,
         audio: pair.audioFilename,
@@ -645,22 +648,25 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
       }
 
       const requestedMode = decodedConfig?.defaultAudioMode || config.defaultAudioMode;
+      // The list always offers both: 2 original-language options + 3 dubbed.
+      const dubbedMode = requestedMode === 'original' ? 'replace' : requestedMode;
       const requestedFormat = decodedConfig?.defaultFormat || config.defaultFormat;
-      const autoPaired =
-        requestedMode === 'original'
-          ? []
-          : autoPairStreams(primaryStreams, secondaryAudioStreams, {
-              audioMode: requestedMode,
-              format: requestedFormat,
-              audioOffsetMs: decodedConfig?.defaultAudioOffsetMs || 0,
-              audioKeywords: decodedConfig?.audioKeywords,
-              badKeywords: decodedConfig?.badKeywords,
-              contentId: id,
-            });
+      const badKeywords =
+        decodedConfig?.badKeywords && decodedConfig.badKeywords.length > 0
+          ? decodedConfig.badKeywords
+          : config.badKeywords;
+      const autoPaired = autoPairStreams(primaryStreams, secondaryAudioStreams, {
+        audioMode: dubbedMode,
+        format: requestedFormat,
+        audioOffsetMs: decodedConfig?.defaultAudioOffsetMs || 0,
+        audioKeywords: decodedConfig?.audioKeywords,
+        badKeywords,
+        contentId: id,
+      });
       // Up to 2 original-language options, independent from the dubbed pairs.
       const originals = buildOriginalPairs(primaryStreams, {
         keywords: decodedConfig?.audioKeywords,
-        badKeywords: decodedConfig?.badKeywords,
+        badKeywords,
         maxOriginal: 2,
         format: requestedFormat,
         contentId: id,

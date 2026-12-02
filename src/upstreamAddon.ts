@@ -31,35 +31,9 @@ export interface UpstreamStremioStream {
   };
 }
 
-export const DEFAULT_AUDIO_KEYWORDS = [
-  'dublado',
-  'pt-br',
-  'ptbr',
-  'portugues',
-  'brazilian',
-];
+import { DEFAULT_AUDIO_KEYWORDS, DEFAULT_BAD_KEYWORDS } from './keywords.js';
 
-/**
- * Terms that usually mean the uploader inserted an ad/promo at the start
- * (which shifts the audio timeline) or otherwise mangled the release. They are
- * heavily penalized and skipped as an audio source when a clean option exists.
- */
-export const DEFAULT_BAD_KEYWORDS = [
-  'propaganda',
-  'anuncio',
-  'anúncio',
-  'comercial',
-  'promocional',
-  'promo',
-  'patrocinado',
-  'patrocinio',
-  'patrocínio',
-  'ads',
-  'aviso',
-  'watermark',
-  'marca d agua',
-  "marca d'água",
-];
+export { DEFAULT_AUDIO_KEYWORDS, DEFAULT_BAD_KEYWORDS } from './keywords.js';
 
 export function normalizeManifestBaseUrl(manifestUrl: string): string {
   return manifestUrl

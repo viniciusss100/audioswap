@@ -6,7 +6,7 @@ import type { StreamPairConfig, StremioManifest, StremioStream } from './types.j
 export function buildManifest(): StremioManifest {
   return {
     id: 'community.audioswap.remux',
-    version: '1.5.0',
+    version: '1.5.1',
     name: 'audioswap',
     description:
       'Substitui ou injeta faixa de áudio combinando streams de um add-on Stremio sob demanda via HTTP Range requests e FFmpeg.',
@@ -180,8 +180,8 @@ export function renderConfigureHtml(config: AppConfig, existingConfigToken?: str
       <label for="audioKeywords">Palavras-chave para identificar faixas de áudio (separadas por vírgula)</label>
       <input id="audioKeywords" type="text" value="dublado, pt-br, ptbr, portugues, brazilian" />
 
-      <label for="badKeywords">Palavras-chave ruins (evitar releases com propaganda/adicional no início)</label>
-      <input id="badKeywords" type="text" value="propaganda, anuncio, anúncio, comercial, promocional, promo, patrocinado, patrocínio, ads, aviso, watermark" />
+      <label for="badKeywords">Palavras-chave ruins (uploaders com propaganda/adicional no início)</label>
+      <input id="badKeywords" type="text" value="${config.badKeywords.join(', ')}" />
 
       <!-- The Stremio list is HLS-only now (fMP4 cannot seek); kept hidden for /remux. -->
       <input id="format" type="hidden" value="fmp4" />
@@ -193,7 +193,6 @@ export function renderConfigureHtml(config: AppConfig, existingConfigToken?: str
             <option value="replace">Substituir áudio original (só o novo)</option>
             <option value="add">Novo áudio principal + manter original</option>
             <option value="add-keep-original">Manter original + novo áudio secundário</option>
-            <option value="original">Somente áudio original (sem troca)</option>
           </select>
         </div>
         <div>

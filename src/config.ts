@@ -1,3 +1,5 @@
+import { DEFAULT_BAD_KEYWORDS } from './keywords.js';
+
 export type AudioMode = 'replace' | 'add' | 'add-keep-original' | 'original';
 export type OutputFormat = 'fmp4' | 'mkv' | 'ts';
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
@@ -19,6 +21,8 @@ export interface AppConfig {
   hlsSegmentCacheTtlMs: number;
   defaultFormat: OutputFormat;
   defaultAudioMode: AudioMode;
+  /** Uploader/release terms that indicate ads or unsafe audio sync. */
+  badKeywords: string[];
   userAgent: string;
   storePath: string;
   upstreamManifestUrl?: string;
@@ -36,6 +40,15 @@ function parsePositiveInt(value: string | undefined, fallback: number): number {
   if (!value) return fallback;
   const parsed = Number.parseInt(value, 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function parseKeywordList(value: string | undefined, fallback: string[]): string[] {
+  if (!value) return fallback;
+  const list = value
+    .split(/[,;]/)
+    .map((item) => item.trim().toLowerCase().replace(/["<>]/g, ''))
+    .filter(Boolean);
+  return list.length > 0 ? list : fallback;
 }
 
 function parseLogLevel(value: string | undefined): LogLevel {
@@ -81,6 +94,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     hlsSegmentCacheTtlMs: parsePositiveInt(env.HLS_SEGMENT_CACHE_TTL_MS, 600000),
     defaultFormat: parseOutputFormat(env.DEFAULT_FORMAT),
     defaultAudioMode: parseAudioMode(env.DEFAULT_AUDIO_MODE),
+    badKeywords: parseKeywordList(env.BAD_KEYWORDS, DEFAULT_BAD_KEYWORDS),
     userAgent:
       env.USER_AGENT ||
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',

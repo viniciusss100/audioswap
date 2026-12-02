@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import { isBrazilianReleaseGroup } from '../src/brazilianGroups.js';
 import {
   DEFAULT_AUDIO_KEYWORDS,
+  DEFAULT_BAD_KEYWORDS,
   autoPairStreams,
   buildOriginalPairs,
   declaredLanguages,
@@ -357,6 +358,10 @@ describe('default audio keywords', () => {
       'brazilian',
     ]);
   });
+
+  it('uses the predefined bad uploader keywords', () => {
+    assert.deepEqual(DEFAULT_BAD_KEYWORDS, ['luanharper', 'hditunes', 'dual-lat']);
+  });
 });
 
 
@@ -364,14 +369,14 @@ describe('bad keyword avoidance', () => {
   it('skips a bad-keyword audio source when a clean one exists', () => {
     const video = stream('v', 'Movie.2160p.REMUX.ENG.mkv', 60);
     const cleanDub = stream('a-clean', 'Movie.1080p.DUBLADO.PT-BR.mkv', 3);
-    const badDub = stream('a-bad', 'Movie.1080p.DUBLADO.PT-BR.PROPAGANDA.mkv', 2);
+    const badDub = stream('a-bad', 'Movie.1080p.DUBLADO.PT-BR.LUANHARPER.mkv', 2);
     const pairs = autoPairStreams([video, cleanDub, badDub], null, {
       audioMode: 'replace',
       format: 'fmp4',
       audioOffsetMs: 0,
     });
     assert.ok(pairs.length > 0);
-    assert.ok(!pairs.some((pair) => pair.audioFilename?.includes('PROPAGANDA')));
+    assert.ok(!pairs.some((pair) => pair.audioFilename?.includes('LUANHARPER')));
   });
 });
 
@@ -406,7 +411,7 @@ describe('audio language detection', () => {
   it('penalizes bad keywords and avoids them as audio', () => {
     const clean = scoreUpstreamStream(stream('g', 'Movie.1080p.DUBLADO.mkv', 3), keywords);
     const ad = scoreUpstreamStream(
-      stream('h', 'Movie.1080p.DUBLADO.PROPAGANDA.mkv', 3),
+      stream('h', 'Movie.1080p.DUBLADO.LUANHARPER.mkv', 3),
       keywords
     );
     assert.ok(ad.badKeywordHits > 0);
