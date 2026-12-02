@@ -297,6 +297,33 @@ describe('Stremio Audio Swap end-to-end streaming', () => {
     assert.ok(parsed.streams.some((stream) => stream.codec_type === 'audio'));
   });
 
+  it('remuxes a dual release where video and PT audio come from the same URL', async () => {
+    const pairToken = encodeStreamPairToken({
+      videoUrl,
+      audioUrl: videoUrl,
+      audioMode: 'replace',
+      format: 'fmp4',
+      audioOffsetMs: 0,
+    });
+
+    const segRes = await fetch(`${addonBaseUrl}/hls/${encodeURIComponent(pairToken)}/seg/0.ts`);
+    assert.equal(segRes.status, 200);
+    const segBuf = Buffer.from(await segRes.arrayBuffer());
+    assert.ok(segBuf.length > 1000);
+
+    const segPath = path.join(tmpDir, 'dual-seg0.ts');
+    await fs.writeFile(segPath, segBuf);
+    const { stdout } = await execFileAsync('ffprobe', [
+      '-v', 'error',
+      '-show_entries', 'stream=codec_type',
+      '-of', 'json',
+      segPath,
+    ]);
+    const parsed = JSON.parse(stdout) as { streams: Array<{ codec_type: string }> };
+    assert.ok(parsed.streams.some((stream) => stream.codec_type === 'video'));
+    assert.ok(parsed.streams.some((stream) => stream.codec_type === 'audio'));
+  });
+
   it('auto-pairs streams from an upstream Stremio add-on and serves saved pairs by ID', async () => {
     const mockUpstreamAddon = http.createServer((req, res) => {
       if (req.url === '/stream/movie/tt0133093.json') {

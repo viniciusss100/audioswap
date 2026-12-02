@@ -340,7 +340,7 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
           .slice(0, 40)
           .map((keyword) => keyword.trim().toLowerCase().slice(0, 40))
       : [];
-    const badKeywords = parsedBadKeywords.length > 0 ? parsedBadKeywords : config.badKeywords;
+    const badKeywords = [...new Set([...config.badKeywords, ...parsedBadKeywords])];
 
     const token = encodeAddonConfig({
       upstreamManifestUrl: upstream || undefined,
@@ -477,10 +477,9 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
     const requestedMode = decodedConfig?.defaultAudioMode || config.defaultAudioMode;
     const dubbedMode = requestedMode === 'original' ? 'replace' : requestedMode;
     const requestedFormat = decodedConfig?.defaultFormat || config.defaultFormat;
-    const badKeywords =
-      decodedConfig?.badKeywords && decodedConfig.badKeywords.length > 0
-        ? decodedConfig.badKeywords
-        : config.badKeywords;
+    const badKeywords = [
+      ...new Set([...config.badKeywords, ...(decodedConfig?.badKeywords || [])]),
+    ];
     const pairs = autoPairStreams(primary, secondary, {
       audioMode: dubbedMode,
       format: requestedFormat,
@@ -651,10 +650,9 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
       // The list always offers both: 2 original-language options + 3 dubbed.
       const dubbedMode = requestedMode === 'original' ? 'replace' : requestedMode;
       const requestedFormat = decodedConfig?.defaultFormat || config.defaultFormat;
-      const badKeywords =
-        decodedConfig?.badKeywords && decodedConfig.badKeywords.length > 0
-          ? decodedConfig.badKeywords
-          : config.badKeywords;
+      const badKeywords = [
+        ...new Set([...config.badKeywords, ...(decodedConfig?.badKeywords || [])]),
+      ];
       const autoPaired = autoPairStreams(primaryStreams, secondaryAudioStreams, {
         audioMode: dubbedMode,
         format: requestedFormat,

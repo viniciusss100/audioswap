@@ -6,7 +6,7 @@ import type { StreamPairConfig, StremioManifest, StremioStream } from './types.j
 export function buildManifest(): StremioManifest {
   return {
     id: 'community.audioswap.remux',
-    version: '1.5.2',
+    version: '1.5.3',
     name: 'audioswap',
     description:
       'Substitui ou injeta faixa de áudio combinando streams de um add-on Stremio sob demanda via HTTP Range requests e FFmpeg.',
@@ -85,7 +85,10 @@ export function buildStreamsForPairs(
       continue;
     }
 
-    const audioLine = sourceLine('🔊', pair.audioFilename, pair.audioSize, pair.audioUrl);
+    const sameSource = pair.videoUrl === pair.audioUrl;
+    const audioLine = sameSource
+      ? '🔊 mesma release · faixa PT-BR'
+      : sourceLine('🔊', pair.audioFilename, pair.audioSize, pair.audioUrl);
     const offsetPart = pair.audioOffsetMs !== 0 ? ` · sync ${pair.audioOffsetMs}ms` : '';
     streams.push({
       name: `🔄 Dublado PT-BR · ${summary}`,
@@ -271,6 +274,7 @@ export function renderConfigureHtml(config: AppConfig, existingConfigToken?: str
 
   <script>
     const BASE_URL = ${JSON.stringify(baseUrl)};
+    const BAD_KEYWORDS_DEFAULT = ${JSON.stringify(config.badKeywords)};
     const EXISTING_TOKEN = ${JSON.stringify(existingConfigToken || '')};
     let fetchedStreams = [];
 
@@ -578,7 +582,13 @@ export function renderConfigureHtml(config: AppConfig, existingConfigToken?: str
             ? 'dublado, pt-br, ptbr, portugues, brazilian'
             : parsed.audioKeywords.join(', ');
         }
-        if (Array.isArray(parsed.badKeywords)) document.getElementById('badKeywords').value = parsed.badKeywords.join(', ');
+        if (Array.isArray(parsed.badKeywords)) {
+          const mergedBadKeywords = Array.from(new Set([
+            ...BAD_KEYWORDS_DEFAULT,
+            ...parsed.badKeywords.map((value) => String(value).toLowerCase()),
+          ]));
+          document.getElementById('badKeywords').value = mergedBadKeywords.join(', ');
+        }
         if (parsed.defaultAudioMode) document.getElementById('audioMode').value = parsed.defaultAudioMode;
         if (parsed.defaultFormat) document.getElementById('format').value = parsed.defaultFormat;
         if (parsed.defaultAudioOffsetMs !== undefined) document.getElementById('audioOffsetMs').value = parsed.defaultAudioOffsetMs;

@@ -101,7 +101,32 @@ describe('stream ranking', () => {
     const videoPair = pairs.find((pair) => pair.videoUrl === video.url);
     assert.ok(videoPair);
     assert.ok(videoPair.audioUrl === smallDub.url || videoPair.audioUrl === other.url);
-    assert.ok(!pairs.some((pair) => pair.videoUrl === pair.audioUrl));
+    // The single-audio video must not be paired with itself; dual dubs may.
+    assert.ok(!pairs.some((pair) => pair.videoUrl === pair.audioUrl && pair.videoUrl === video.url));
+  });
+
+  it('does not self-pair a dual release with no Portuguese audio', () => {
+    const dual = stream('dual-lang', 'Movie.1999.2160p.REMUX.DUAL.ENG.SPA.mkv', 60);
+    const pairs = autoPairStreams([dual], null, {
+      audioMode: 'replace',
+      format: 'fmp4',
+      audioOffsetMs: 0,
+      audioKeywords: KEYWORDS,
+    });
+    assert.equal(pairs.length, 0);
+  });
+
+  it('allows a dual release to serve as both video and PT-BR audio', () => {
+    const dual = stream('dual', 'Movie.1999.2160p.REMUX.DUAL.PT-BR.mkv', 60);
+    const pairs = autoPairStreams([dual], null, {
+      audioMode: 'replace',
+      format: 'fmp4',
+      audioOffsetMs: 0,
+      audioKeywords: KEYWORDS,
+    });
+    assert.equal(pairs.length, 1);
+    assert.equal(pairs[0].videoUrl, pairs[0].audioUrl);
+    assert.equal(pairs[0].audioSize, undefined);
   });
 
   it('prefers the same runtime over a smaller different cut', () => {
@@ -366,6 +391,13 @@ describe('default audio keywords', () => {
 
 
 describe('bad keyword avoidance', () => {
+  it('detects a bad uploader that appears only in the resolver URL', () => {
+    const withBadUrl = stream('clean-name', 'Movie.2160p.REMUX.ENG.mkv', 50);
+    withBadUrl.url = 'https://debrid.example/luanharper/Movie.2160p.REMUX.ENG.mkv';
+    const score = scoreUpstreamStream(withBadUrl, DEFAULT_AUDIO_KEYWORDS);
+    assert.ok(score.badKeywordHits > 0);
+  });
+
   it('skips a bad-keyword audio source when a clean one exists', () => {
     const video = stream('v', 'Movie.2160p.REMUX.ENG.mkv', 60);
     const cleanDub = stream('a-clean', 'Movie.1080p.DUBLADO.PT-BR.mkv', 3);

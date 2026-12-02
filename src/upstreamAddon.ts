@@ -161,7 +161,7 @@ const DUAL_LANGUAGE_RE =
   /\bdual[\s._-]+(?:pt[- ]?br|ptbr|por[- ]?br|br|brasil|brazil|portugues|português|dub|dublado|audio|áudio)\b/i;
 const DUAL_VARIANT_RE = /\bdual[._-]+(?!\d|mkv\b|mp4\b|avi\b|mov\b|ts\b|m2ts\b|webm\b|flv\b|wmv\b|mpg\b|mpeg\b|\d{3,4}p\b|4k\b|hdr\b|hevc\b|h265\b|h264\b|x264\b|x265\b)[a-z0-9]/i;
 const NON_BR_LANGUAGE_RE =
-  /\b(spanish|espanol|español|latino|latam|italian|italiano|french|francais|german|deutsch|japanese|japones|coreano|korean|russian|russo)\b/i;
+  /\b(eng|english|spa|spanish|espanol|español|latino|latam|lat|fra|fre|french|francais|deu|ger|german|deutsch|ita|italian|italiano|jpn|jap|japanese|japones|kor|korean|coreano|rus|russian|russo)\b/i;
 
 function stringList(value: unknown): string[] {
   if (typeof value === 'string') return value.length > 0 ? [value] : [];
@@ -183,6 +183,35 @@ function streamText(stream: UpstreamStremioStream): string {
     .filter((value): value is string => typeof value === 'string' && value.length > 0)
     .join(' ')
     .toLowerCase();
+}
+
+/**
+ * Bad uploader names often appear only in the resolver URL (e.g. `?file=`),
+ * not in the add-on's short name/description. Include the URL and its
+ * filename when checking the bad keywords.
+ */
+function badKeywordText(stream: UpstreamStremioStream): string {
+  return [streamText(stream), stream.url, stream.url ? filenameFromUrl(stream.url) : '']
+    .filter((value): value is string => typeof value === 'string' && value.length > 0)
+    .join(' ')
+    .toLowerCase();
+}
+
+/** True when the release carries more than one audio language (original + dub). */
+function isMultiAudioStream(stream: UpstreamStremioStream): boolean {
+  const text = streamText(stream);
+  if (/\bdual\b/i.test(text)) return true;
+  const declared = declaredLanguages(stream, text);
+  if ((declared.ptBr || declared.ptPt || declared.pt) && declared.nonPt) return true;
+  const languages = [
+    ...stringList(stream.behaviorHints?.audioLanguages),
+    ...stringList((stream as Record<string, unknown>).audioLanguages),
+    ...stringList((stream as Record<string, unknown>).languages),
+  ]
+    .flatMap((value) => value.split(/[,|;/]+/))
+    .map((value) => value.trim().toLowerCase())
+    .filter(Boolean);
+  return new Set(languages).size > 1;
 }
 
 interface DeclaredLanguages {
@@ -376,6 +405,8 @@ export interface StreamScore {
   release: ReleaseMeta;
   isBrazilianGroup: boolean;
   badKeywordHits: number;
+  /** The release carries a Portuguese audio track (BR or PT). */
+  portugueseAudio: boolean;
   /** Higher is better for the video role. */
   videoScore: number;
   /** Higher is better for the audio role: dub tag + small/1080p file + BR group. */
@@ -415,8 +446,10 @@ export function scoreUpstreamStream(
   const portugalAudio = PORTUGAL_AUDIO_RE.test(text) || declared.ptPt;
   const hasAudioTag =
     AUDIO_TAG_RE.test(text) || brazilianAudio || portugalAudio || dualVariant || declared.pt;
+  const portugueseAudio = brazilianAudio || portugalAudio || declared.pt;
   const keywordHits = keywords.filter((keyword) => text.includes(keyword.toLowerCase())).length;
-  const badKeywordHits = badKeywords.filter((keyword) => matchesKeyword(text, keyword)).length;
+  const badText = badKeywordText(stream);
+  const badKeywordHits = badKeywords.filter((keyword) => matchesKeyword(badText, keyword)).length;
   const prefersBrazilian = keywords.some((keyword) =>
     /pt[- ]?br|ptbr|dublado|nacional|brasil|brazil/i.test(keyword)
   );
@@ -460,6 +493,7 @@ export function scoreUpstreamStream(
     release,
     isBrazilianGroup,
     badKeywordHits,
+    portugueseAudio,
     videoScore,
     audioScore,
   };
@@ -581,15 +615,16 @@ export function autoPairStreams(
   // when a clean alternative exists.
   const nonBrazilianVideos = rankedPrimary.filter((item) => !item.score.isBrazilianGroup);
   const videoPoolBase = nonBrazilianVideos.length > 0 ? nonBrazilianVideos : rankedPrimary;
-  const cleanVideos = videoPoolBase.filter((item) => item.score.badKeywordHits === 0);
-  const videoPool = cleanVideos.length > 0 ? cleanVideos : videoPoolBase;
+  // Hard exclusion: a release flagged by BAD_KEYWORDS must not appear in the
+  // results at all (it is the usual cause of a shifted/ad-injected audio).
+  const videoPool = videoPoolBase.filter((item) => item.score.badKeywordHits === 0);
   const videoCandidates = videoPool.slice(0, 3);
 
   // The audio add-on can also provide a lighter 1080p/720p video fallback.
   // This is useful when the primary add-on only returns slow 4K remux/cast links.
   const secondaryVideoPool = secondary
     ? rankStreams(secondary, keywords, 'video', badKeywords).filter(
-        (item) => !item.score.isBrazilianGroup
+        (item) => !item.score.isBrazilianGroup && item.score.badKeywordHits === 0
       )
     : [];
   const fallbackVideoPool = [...videoPool];
@@ -637,20 +672,23 @@ export function autoPairStreams(
     const tagged = rankedAudio.filter((item) => item.score.hasAudioTag || item.score.keywordHits > 0);
     audioCandidates = mergeAudioPool(tagged.length > 0 ? tagged : rankedAudio, 14, 6);
   }
-  // Prefer clean audio; keep the ad-injected ones only as a last resort.
-  const cleanAudio = audioCandidates.filter((item) => item.score.badKeywordHits === 0);
-  if (cleanAudio.length > 0) audioCandidates = cleanAudio;
+  // Hard exclusion of ad-injected/mangled audio sources.
+  audioCandidates = audioCandidates.filter((item) => item.score.badKeywordHits === 0);
 
   const combos: Array<{ video: RankedStream; audio: RankedStream; combined: number }> = [];
   for (const video of videoCandidates) {
     for (const audio of audioCandidates) {
       const videoUrl = video.stream.url!;
       const audioUrl = audio.stream.url!;
-      if (videoUrl === audioUrl) continue;
-
+      // A dual file can be both the video and the audio source: the audio
+      // role just maps its PT-BR track. Only skip same-release combos for
+      // single-audio files (which would swap an audio track with itself).
       const videoHash = video.stream.behaviorHints?.videoHash;
-      if (videoHash && videoHash === audio.stream.behaviorHints?.videoHash) continue;
-      if (video.score.filename === audio.score.filename && video.score.size === audio.score.size) continue;
+      const sameRelease =
+        videoUrl === audioUrl ||
+        (Boolean(videoHash) && videoHash === audio.stream.behaviorHints?.videoHash) ||
+        (video.score.filename === audio.score.filename && video.score.size === audio.score.size);
+      if (sameRelease && !(isMultiAudioStream(video.stream) && video.score.portugueseAudio)) continue;
 
       // Sync first: same duration/edition/source beats a smaller but different cut.
       // BR groups are only a small tiebreaker when the cut matches; if no compatible
@@ -667,19 +705,24 @@ export function autoPairStreams(
   }
   combos.sort((a, b) => b.combined - a.combined);
 
-  const toPair = (combo: { video: RankedStream; audio: RankedStream }): StreamPairConfig => ({
-    videoUrl: combo.video.stream.url!,
-    audioUrl: combo.audio.stream.url!,
-    audioMode: options.audioMode,
-    format: options.format,
-    audioOffsetMs: options.audioOffsetMs,
-    videoFilename: combo.video.score.filename,
-    videoSize: combo.video.score.size,
-    audioFilename: combo.audio.score.filename,
-    audioSize: combo.audio.score.size,
-    videoHeaders: combo.video.stream.behaviorHints?.proxyHeaders?.request,
-    audioHeaders: combo.audio.stream.behaviorHints?.proxyHeaders?.request,
-  });
+  const toPair = (combo: { video: RankedStream; audio: RankedStream }): StreamPairConfig => {
+    const sameSource = combo.video.stream.url! === combo.audio.stream.url!;
+    return {
+      videoUrl: combo.video.stream.url!,
+      audioUrl: combo.audio.stream.url!,
+      audioMode: options.audioMode,
+      format: options.format,
+      audioOffsetMs: options.audioOffsetMs,
+      videoFilename: combo.video.score.filename,
+      videoSize: combo.video.score.size,
+      audioFilename: sameSource ? combo.video.score.filename : combo.audio.score.filename,
+      // Same file: the size is not additive, otherwise the title would show
+      // "60 GB + 60 GB" for a single release.
+      audioSize: sameSource ? undefined : combo.audio.score.size,
+      videoHeaders: combo.video.stream.behaviorHints?.proxyHeaders?.request,
+      audioHeaders: combo.audio.stream.behaviorHints?.proxyHeaders?.request,
+    };
+  };
 
   const pairs: StreamPairConfig[] = [];
   const perVideo = new Map<string, number>();
@@ -772,8 +815,7 @@ export function buildOriginalPairs(
   const ranked = rankStreams(filtered, keywords, 'video', badKeywords);
   const nonBrazilian = ranked.filter((item) => !item.score.isBrazilianGroup);
   const base = nonBrazilian.length > 0 ? nonBrazilian : ranked;
-  const clean = base.filter((item) => item.score.badKeywordHits === 0);
-  const pool = clean.length > 0 ? clean : base;
+  const pool = base.filter((item) => item.score.badKeywordHits === 0);
 
   // "Original language" means the release's own audio, so skip releases whose
   // name/metadata clearly says they are a PT-BR dub. If every candidate is a
