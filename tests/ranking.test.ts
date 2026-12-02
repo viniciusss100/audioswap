@@ -420,6 +420,18 @@ describe('audio language detection', () => {
 });
 
 describe('original-language options', () => {
+  it('keeps dual releases as original candidates but excludes dub-only ones', () => {
+    const streams = [
+      stream('dual', 'Movie.2160p.REMUX.DUAL-PTBR.mkv', 60),
+      stream('dub', 'Movie.1080p.DUBLADO.PT-BR.mkv', 8),
+    ];
+    const originals = buildOriginalPairs(streams, { maxOriginal: 2, format: 'fmp4' });
+    assert.deepEqual(
+      originals.map((pair) => pair.videoFilename),
+      ['Movie.2160p.REMUX.DUAL-PTBR.mkv']
+    );
+  });
+
   it('excludes clearly dubbed releases and keeps up to 2 originals', () => {
     const streams = [
       stream('orig1', 'Movie.2160p.REMUX.ENG.mkv', 60),

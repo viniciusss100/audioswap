@@ -781,7 +781,11 @@ export function buildOriginalPairs(
   const isClearlyDubbed = (item: RankedStream): boolean => {
     const text = streamText(item.stream);
     const declared = declaredLanguages(item.stream, text);
-    if (BRAZIL_AUDIO_RE.test(text)) return true;
+    const hasDual = /\bdual\b/i.test(text);
+    // A single-language dub ("DUBLADO", "PT-BR" without DUAL) has no original
+    // track. A dual release keeps the original track, so it can still be used.
+    if (/\b(dublado|dubbed)\b/i.test(text) && !hasDual) return true;
+    if (!hasDual && BRAZIL_AUDIO_RE.test(text)) return true;
     if (declared.ptBr && !declared.nonPt) return true;
     return false;
   };
