@@ -571,7 +571,15 @@ export function renderConfigureHtml(config: AppConfig, existingConfigToken?: str
         const parsed = JSON.parse(json);
         if (parsed.upstreamManifestUrl) document.getElementById('upstreamManifestUrl').value = parsed.upstreamManifestUrl;
         if (parsed.audioAddonManifestUrl) document.getElementById('audioAddonManifestUrl').value = parsed.audioAddonManifestUrl;
-        if (Array.isArray(parsed.audioKeywords)) document.getElementById('audioKeywords').value = parsed.audioKeywords.join(', ');
+        if (Array.isArray(parsed.audioKeywords)) {
+          const previousDefaults = ['dub', 'dublado', 'pt-br', 'ptbr', 'portugues', 'português', 'dual', 'audio', 'áudio'];
+          const loaded = parsed.audioKeywords.map((value) => String(value).toLowerCase());
+          const isPreviousDefault = loaded.length === previousDefaults.length &&
+            previousDefaults.every((value, index) => loaded[index] === value);
+          document.getElementById('audioKeywords').value = isPreviousDefault
+            ? 'dublado, pt-br, ptbr, portugues, brazilian'
+            : parsed.audioKeywords.join(', ');
+        }
         if (parsed.defaultAudioMode) document.getElementById('audioMode').value = parsed.defaultAudioMode;
         if (parsed.defaultFormat) document.getElementById('format').value = parsed.defaultFormat;
         if (parsed.defaultAudioOffsetMs !== undefined) document.getElementById('audioOffsetMs').value = parsed.defaultAudioOffsetMs;
