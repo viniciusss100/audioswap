@@ -49,7 +49,8 @@ export function acquireChildProcess(cap: number, timeoutMs: number): Promise<() 
         reject(new Error(`Limite global de processos filhos atingido (${cap}); tente novamente.`));
       }, Math.max(1, timeoutMs)),
     };
-    entry.timer.unref();
+    // No unref(): the queued promise must keep the event loop alive until it
+    // resolves or times out (Node 22 cancels pending tests otherwise).
     waiters.push(entry);
   });
 }
