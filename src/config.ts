@@ -29,7 +29,21 @@ export interface AppConfig {
   storePath: string;
   upstreamManifestUrl?: string;
   adminToken?: string;
+  /** Legacy global opt-in: allow any private/LAN upstream or media host. Prefer allowPrivateHosts. */
   allowPrivateNetwork: boolean;
+  /** Explicit private host allowlist entries: `host` or `host:port` (ALLOW_PRIVATE_HOSTS). */
+  allowPrivateHosts: string[];
+  /** Optional Host header allowlist for admin/configure routes (ALLOWED_HOSTS). */
+  allowedHosts: string[];
+  tokenSecret?: string;
+  /** Bump to revoke every previously issued token (TOKEN_VERSION). */
+  tokenVersion: number;
+  playbackTokenTtlMs: number;
+  configTokenTtlMs: number;
+  /** Global cap for ffmpeg + ffprobe + extraction child processes. */
+  maxChildProcesses: number;
+  upstreamMaxBytes: number;
+  upstreamMaxStreams: number;
   maxActiveSessions: number;
   maxFfmpegProcesses: number;
   audioCacheDir: string;
@@ -51,6 +65,11 @@ function parseKeywordList(value: string | undefined, fallback: string[]): string
     .map((item) => item.trim().toLowerCase().replace(/["<>]/g, ''))
     .filter(Boolean);
   return list.length > 0 ? list : fallback;
+}
+
+function parseHostList(value: string | undefined): string[] {
+  if (!value) return [];
+  return value.split(/[,;\s]+/).map((v) => v.trim().toLowerCase()).filter(Boolean);
 }
 
 function parseLogLevel(value: string | undefined): LogLevel {
@@ -105,6 +124,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     upstreamManifestUrl: env.UPSTREAM_MANIFEST_URL || undefined,
     adminToken: env.ADMIN_TOKEN || undefined,
     allowPrivateNetwork: env.ALLOW_PRIVATE_NETWORK === 'true',
+    allowPrivateHosts: parseHostList(env.ALLOW_PRIVATE_HOSTS),
+    allowedHosts: parseHostList(env.ALLOWED_HOSTS),
+    tokenSecret: env.TOKEN_SECRET || undefined,
+    tokenVersion: parsePositiveInt(env.TOKEN_VERSION, 1),
+    playbackTokenTtlMs: parsePositiveInt(env.PLAYBACK_TOKEN_TTL_HOURS, 12) * 60 * 60 * 1000,
+    configTokenTtlMs: parsePositiveInt(env.CONFIG_TOKEN_TTL_DAYS, 365) * 24 * 60 * 60 * 1000,
+    maxChildProcesses: parsePositiveInt(
+      env.MAX_CHILD_PROCESSES,
+      parsePositiveInt(env.MAX_FFMPEG_PROCESSES, 24)
+    ),
+    upstreamMaxBytes: parsePositiveInt(env.UPSTREAM_MAX_BYTES, 5 * 1024 * 1024),
+    upstreamMaxStreams: parsePositiveInt(env.UPSTREAM_MAX_STREAMS, 500),
     maxActiveSessions: parsePositiveInt(env.MAX_ACTIVE_SESSIONS, 16),
     maxFfmpegProcesses: parsePositiveInt(env.MAX_FFMPEG_PROCESSES, 24),
     audioCacheDir: env.AUDIO_CACHE_DIR || './data/audio-cache',

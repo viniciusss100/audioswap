@@ -117,6 +117,8 @@ describe('/remux session lifecycle (issue #6)', () => {
       SESSION_IDLE_MS: '250',
       MAX_ACTIVE_SESSIONS: '2',
       STORE_PATH: path.join(tmpDir, 'pairs.json'),
+      // SSRF policy: test media/upstream servers run on loopback, allowlisted explicitly.
+      ALLOW_PRIVATE_HOSTS: '127.0.0.1',
       AUDIO_CACHE_DIR: path.join(tmpDir, 'audio-cache'),
     });
     instance = createApp(config, createLogger('error'));

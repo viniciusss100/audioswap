@@ -1,6 +1,8 @@
-import { spawn } from 'node:child_process';
 import type { AppConfig } from './config.js';
+import { buildFfprobeNetworkArgs } from './ffmpeg.js';
+import { runFfprobe } from './ffprobe.js';
 import type { Logger } from './logger.js';
+import { assertUrlAllowed } from './ssrf.js';
 
 export interface AudioTrackInfo {
   index: number;
@@ -51,88 +53,44 @@ export function pickBestAudioTrack(tracks: AudioTrackInfo[]): AudioTrackInfo | u
   )[0];
 }
 
-function ffprobeHeadersArg(headers?: Record<string, string>): string | null {
-  if (!headers) return null;
-  const allowed = Object.entries(headers).filter(
-    ([name, value]) =>
-      /^(authorization|cookie|referer|user-agent|origin|x-[a-z0-9-]+)$/i.test(name) &&
-      typeof value === 'string' &&
-      value.length <= 8192 &&
-      !/[\r\n\0]/.test(value)
-  );
-  if (allowed.length === 0) return null;
-  return allowed.map(([name, value]) => `${name}: ${value}`).join('\r\n') + '\r\n';
-}
-
-function probeTracks(
+async function probeTracks(
   url: string,
   config: AppConfig,
   logger: Logger,
   headers?: Record<string, string>
 ): Promise<AudioTrackInfo[]> {
+  const target = await assertUrlAllowed(url, config);
   const args = [
     '-v', 'error',
-    '-rw_timeout', String(config.upstreamTimeoutMs * 1000),
-    '-user_agent', headers?.['User-Agent'] || headers?.['user-agent'] || config.userAgent,
-    '-protocol_whitelist', 'http,https,tcp,tls,crypto,httpproxy',
-    '-format_whitelist', 'matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,mpegts,mpeg,avi,flv,hls',
-  ];
-  const formatted = ffprobeHeadersArg(headers);
-  if (formatted) args.push('-headers', formatted);
-  args.push(
+    ...buildFfprobeNetworkArgs(target.href, config, headers),
     '-select_streams', 'a',
     '-show_entries', 'stream=index,channels:stream_tags=language,title',
     '-of', 'json',
-    url
-  );
-
-  return new Promise((resolve, reject) => {
-    const child = spawn(config.ffprobePath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = '';
-    let stderr = '';
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      reject(new Error(`ffprobe audio-track timeout after ${config.upstreamTimeoutMs}ms`));
-    }, config.upstreamTimeoutMs + 2000);
-
-    child.stdout.on('data', (chunk: Buffer) => {
-      stdout += chunk.toString('utf8');
-    });
-    child.stderr.on('data', (chunk: Buffer) => {
-      stderr = (stderr + chunk.toString('utf8')).slice(-1000);
-    });
-    child.on('error', (err) => {
-      clearTimeout(timer);
-      reject(err);
-    });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      if (code !== 0) {
-        reject(new Error(`ffprobe exited with code ${code}: ${stderr.trim()}`));
-        return;
-      }
-      try {
-        const parsed = JSON.parse(stdout) as {
-          streams?: Array<{
-            index?: number;
-            channels?: number;
-            tags?: { language?: string; title?: string };
-          }>;
-        };
-        const tracks = (parsed.streams || [])
-          .filter((stream) => typeof stream.index === 'number')
-          .map((stream) => ({
-            index: stream.index as number,
-            language: stream.tags?.language || '',
-            title: stream.tags?.title || '',
-            channels: stream.channels,
-          }));
-        resolve(tracks);
-      } catch (err) {
-        reject(new Error(`Failed to parse audio tracks: ${(err as Error).message}`));
-      }
-    });
-  });
+    target.href,
+  ];
+  const { code, stdout, stderr } = await runFfprobe(args, config);
+  if (code !== 0) {
+    throw new Error(`ffprobe exited with code ${code}: ${stderr.trim()}`);
+  }
+  try {
+    const parsed = JSON.parse(stdout) as {
+      streams?: Array<{
+        index?: number;
+        channels?: number;
+        tags?: { language?: string; title?: string };
+      }>;
+    };
+    return (parsed.streams || [])
+      .filter((stream) => typeof stream.index === 'number')
+      .map((stream) => ({
+        index: stream.index as number,
+        language: stream.tags?.language || '',
+        title: stream.tags?.title || '',
+        channels: stream.channels,
+      }));
+  } catch (err) {
+    throw new Error(`Failed to parse audio tracks: ${(err as Error).message}`);
+  }
 }
 
 /**
