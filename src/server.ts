@@ -6,14 +6,20 @@ import {
   decodeAddonConfig,
   decodeStreamPairToken,
   encodeAddonConfig,
-  isPrivateHostname,
   isValidSignedTokenFormat,
   isValidHttpUrl,
   normalizeAudioMode,
+  normalizeHttpUrl,
   normalizeOffsetMs,
   normalizeOutputFormat,
   sanitizeHeaders,
 } from './encoding.js';
+import {
+  assertUrlAllowed,
+  fetchWithSsrfGuard,
+  readBodyLimited,
+  SsrfBlockedError,
+} from './ssrf.js';
 import { getActiveFfmpegCount, killAllActiveFfmpeg } from './ffmpeg.js';
 import { handleHlsPlaylist, handleHlsSegment } from './hls.js';
 import { clearKeyframeCache } from './keyframes.js';
@@ -56,8 +62,8 @@ function resolvePairFromRequest(
   }
 
   return {
-    videoUrl,
-    audioUrl,
+    videoUrl: normalizeHttpUrl(videoUrl) || videoUrl,
+    audioUrl: normalizeHttpUrl(audioUrl) || audioUrl,
     audioMode: normalizeAudioMode(req.query.audioMode, config.defaultAudioMode),
     format: normalizeOutputFormat(req.query.format, config.defaultFormat),
     audioOffsetMs: normalizeOffsetMs(req.query.audioOffsetMs),
@@ -97,17 +103,21 @@ function hostOf(rawUrl: string | undefined): string | null {
   }
 }
 
-function isPrivateUrl(rawUrl: string): boolean {
-  try {
-    return isPrivateHostname(new URL(rawUrl).hostname);
-  } catch {
-    return true;
-  }
+function isLoopbackAddress(address: string): boolean {
+  return ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(address);
 }
 
-function isLoopbackRequest(req: Request): boolean {
-  const address = req.socket.remoteAddress || '';
-  return ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(address);
+function isLoopbackHostHeader(hostHeader: string | undefined): boolean {
+  if (!hostHeader) return false;
+  const host = hostHeader.trim().toLowerCase().replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
+  return host === 'localhost' || host.endsWith('.localhost') || isLoopbackAddress(host);
+}
+
+function hostHeaderAllowed(req: Request, config: AppConfig): boolean {
+  if (config.allowedHosts.length === 0) return true;
+  const host = (req.get('host') || '').trim().toLowerCase();
+  const bare = host.replace(/:\d+$/, '');
+  return config.allowedHosts.some((entry) => entry === host || entry === bare);
 }
 
 function safeEqualString(received: string, expected: string): boolean {
@@ -116,6 +126,12 @@ function safeEqualString(received: string, expected: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+/**
+ * Admin auth. With ADMIN_TOKEN set, only the token counts. Without it, the
+ * loopback shortcut applies ONLY to direct local requests: any proxy
+ * forwarding header (the tunnel/reverse-proxy case, where external traffic
+ * also arrives from 127.0.0.1) or a non-localhost Host invalidates it.
+ */
 function isAdminRequest(req: Request, config: AppConfig): boolean {
   if (config.adminToken) {
     const provided =
@@ -123,7 +139,46 @@ function isAdminRequest(req: Request, config: AppConfig): boolean {
       (typeof req.query.adminToken === 'string' ? req.query.adminToken : '');
     return Boolean(provided) && safeEqualString(provided, config.adminToken);
   }
-  return isLoopbackRequest(req);
+  if (!isLoopbackAddress(req.socket.remoteAddress || '')) return false;
+  if (req.get('x-forwarded-for') || req.get('forwarded') || req.get('x-forwarded-host')) return false;
+  if (!hostHeaderAllowed(req, config)) return false;
+  return isLoopbackHostHeader(req.get('host')) || config.allowedHosts.length > 0;
+}
+
+function isExposedPublicUrl(config: AppConfig): boolean {
+  try {
+    const host = new URL(config.publicUrl).hostname.toLowerCase();
+    return !(host === 'localhost' || host.endsWith('.localhost') || isLoopbackAddress(host));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Fail fast on the dangerous production combination: publicly exposed
+ * (PUBLIC_URL non-localhost) without a strong ADMIN_TOKEN / TOKEN_SECRET.
+ * Pure local development (loopback + localhost Host) keeps working.
+ */
+export function validateSecurityConfig(config: AppConfig): void {
+  if (!isExposedPublicUrl(config)) return;
+  const problems: string[] = [];
+  if (!config.adminToken || config.adminToken.length < 16) {
+    problems.push('ADMIN_TOKEN forte (mín. 16 caracteres) é obrigatório com PUBLIC_URL pública');
+  }
+  if (!config.tokenSecret || config.tokenSecret.length < 32) {
+    problems.push('TOKEN_SECRET forte (mín. 32 caracteres, ex.: openssl rand -hex 32) é obrigatório com PUBLIC_URL pública');
+  }
+  if (problems.length > 0) {
+    throw new Error(`Configuração insegura para exposição pública: ${problems.join('; ')}.`);
+  }
+}
+
+/** Validates both media URLs of a pair against the SSRF policy before playback/probe. */
+async function validatePairUrls(pair: StreamPairConfig, config: AppConfig): Promise<void> {
+  await assertUrlAllowed(pair.videoUrl, config);
+  if (pair.audioMode !== 'original') {
+    await assertUrlAllowed(pair.audioUrl, config);
+  }
 }
 
 function requireAdmin(req: Request, res: Response, config: AppConfig): boolean {
@@ -179,14 +234,19 @@ async function fetchRawStreamStats(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), config.upstreamTimeoutMs);
   try {
-    const res = await fetch(`${base}/stream/${safeType}/${safeId}.json`, {
-      headers: { 'User-Agent': config.userAgent, Accept: 'application/json' },
-      signal: controller.signal,
-    });
+    const { response: res } = await fetchWithSsrfGuard(
+      `${base}/stream/${safeType}/${safeId}.json`,
+      {
+        headers: { 'User-Agent': config.userAgent, Accept: 'application/json' },
+        signal: controller.signal,
+      },
+      config
+    );
     if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
       return { ok: false, status: res.status, total: 0, direct: 0, external: 0, infoHash: 0, error: `HTTP ${res.status}` };
     }
-    const body = (await res.json()) as { streams?: unknown };
+    const body = JSON.parse(await readBodyLimited(res, config.upstreamMaxBytes)) as { streams?: unknown };
     const streams = Array.isArray(body.streams)
       ? (body.streams.filter((s) => s && typeof s === 'object') as Array<Record<string, unknown>>)
       : [];
@@ -194,7 +254,7 @@ async function fetchRawStreamStats(
       ok: true,
       status: res.status,
       total: streams.length,
-      direct: streams.filter((s) => typeof s.url === 'string' && /^https?:/i.test(s.url)).length,
+      direct: streams.filter((s) => typeof s.url === 'string' && isValidHttpUrl(s.url)).length,
       external: streams.filter((s) => typeof s.externalUrl === 'string').length,
       infoHash: streams.filter((s) => typeof s.infoHash === 'string').length,
     };
@@ -239,6 +299,7 @@ export interface AppInstance {
 }
 
 export function createApp(config: AppConfig, logger: Logger): AppInstance {
+  validateSecurityConfig(config);
   const app = express();
   app.set('trust proxy', 1);
 
@@ -248,6 +309,16 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
   startAudioCacheSweeper(config, logger);
 
   app.use(express.json({ limit: '1mb' }));
+
+  // Optional Host allowlist for admin/configure surfaces (DNS-rebinding guard).
+  app.use((req: Request, res: Response, next: () => void) => {
+    const guarded = req.path.startsWith('/api/') || req.path === '/configure' || req.path.endsWith('/configure');
+    if (guarded && !hostHeaderAllowed(req, config)) {
+      res.status(403).json({ error: 'Host não permitido.' });
+      return;
+    }
+    next();
+  });
 
   // Permissive CORS only for player-facing routes; admin APIs stay same-origin.
   app.use((req: Request, res: Response, next: () => void) => {
@@ -320,7 +391,7 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
   });
 
   // API: Sign the add-on configuration token (prevents forged SSRF configs).
-  app.post('/api/sign-config', (req: Request, res: Response) => {
+  app.post('/api/sign-config', async (req: Request, res: Response) => {
     if (!requireAdmin(req, res, config)) return;
     const body = (req.body || {}) as Partial<AddonUserConfig>;
     const upstream =
@@ -332,11 +403,16 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
       res.status(400).json({ error: 'URLs de addon inválidas.' });
       return;
     }
-    if (
-      ((upstream && isPrivateUrl(upstream)) || (audioAddon && isPrivateUrl(audioAddon))) &&
-      !config.allowPrivateNetwork
-    ) {
-      res.status(400).json({ error: 'Rede privada bloqueada. Defina ALLOW_PRIVATE_NETWORK=true.' });
+    try {
+      if (upstream) await assertUrlAllowed(upstream, config);
+      if (audioAddon) await assertUrlAllowed(audioAddon, config);
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof SsrfBlockedError
+            ? err.message
+            : 'Não foi possível validar as URLs do addon.',
+      });
       return;
     }
 
@@ -361,8 +437,8 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
         : undefined;
 
     const token = encodeAddonConfig({
-      upstreamManifestUrl: upstream || undefined,
-      audioAddonManifestUrl: audioAddon || undefined,
+      upstreamManifestUrl: upstream ? normalizeHttpUrl(upstream) || undefined : undefined,
+      audioAddonManifestUrl: audioAddon ? normalizeHttpUrl(audioAddon) || undefined : undefined,
       audioKeywords: keywords,
       badKeywords,
       defaultAudioMode: normalizeAudioMode(body.defaultAudioMode, config.defaultAudioMode),
@@ -386,11 +462,13 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
       return;
     }
 
-    if (isPrivateUrl(manifestUrl) && !config.allowPrivateNetwork) {
+    try {
+      await assertUrlAllowed(manifestUrl, config);
+    } catch (err) {
       res.status(400).json({
         ok: false,
-        error: 'Rede privada bloqueada.',
-        hint: 'Defina ALLOW_PRIVATE_NETWORK=true para testar add-ons locais.',
+        error: err instanceof SsrfBlockedError ? err.message : 'URL bloqueada pela política SSRF.',
+        hint: 'Para add-ons locais, libere o host exato em ALLOW_PRIVATE_HOSTS=host:porta.',
       });
       return;
     }
@@ -399,11 +477,15 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), config.upstreamTimeoutMs);
     try {
-      const upstream = await fetch(`${baseUrl}/manifest.json`, {
-        headers: { 'User-Agent': config.userAgent, Accept: 'application/json' },
-        signal: controller.signal,
-      });
-      const text = await upstream.text();
+      const { response: upstream } = await fetchWithSsrfGuard(
+        `${baseUrl}/manifest.json`,
+        {
+          headers: { 'User-Agent': config.userAgent, Accept: 'application/json' },
+          signal: controller.signal,
+        },
+        config
+      );
+      const text = await readBodyLimited(upstream, config.upstreamMaxBytes);
       if (!upstream.ok) {
         res.status(502).json({
           ok: false,
@@ -544,8 +626,12 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
       res.status(400).json({ error: 'Informe manifestUrl válido e id (ex: tt0133093).' });
       return;
     }
-    if (isPrivateUrl(manifestUrl) && !config.allowPrivateNetwork) {
-      res.status(400).json({ error: 'Rede privada bloqueada. Defina ALLOW_PRIVATE_NETWORK=true.' });
+    try {
+      await assertUrlAllowed(manifestUrl, config);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof SsrfBlockedError ? err.message : 'URL bloqueada pela política SSRF.',
+      });
       return;
     }
 
@@ -571,6 +657,16 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
       !isValidHttpUrl(body.audioUrl)
     ) {
       res.status(400).json({ error: 'videoUrl e audioUrl válidos são obrigatórios.' });
+      return;
+    }
+
+    try {
+      await assertUrlAllowed(body.videoUrl, config);
+      await assertUrlAllowed(body.audioUrl, config);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof SsrfBlockedError ? err.message : 'URLs bloqueadas pela política SSRF.',
+      });
       return;
     }
 
@@ -719,6 +815,7 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
     }
 
     try {
+      await validatePairUrls({ ...pair, audioMode: 'replace' }, config);
       const [videoRange, audioRange, videoProbe, audioProbe] = await Promise.all([
         checkUpstreamRangeSupport(pair.videoUrl, config, pair.videoHeaders),
         checkUpstreamRangeSupport(pair.audioUrl, config, pair.audioHeaders),
@@ -730,7 +827,8 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
         audio: { ...audioRange, ...audioProbe },
       });
     } catch (err) {
-      res.status(502).json({ error: 'Upstream probe failed', detail: (err as Error).message });
+      const status = err instanceof SsrfBlockedError ? 403 : 502;
+      res.status(status).json({ error: 'Upstream probe failed', detail: (err as Error).message });
     }
   });
 
@@ -746,11 +844,13 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
     const startSeconds = typeof rawStart === 'string' ? Math.max(0, Number.parseFloat(rawStart) || 0) : 0;
 
     try {
+      await validatePairUrls(pair, config);
       await sessionManager.handleRemuxRequest(req, res, pair, startSeconds);
     } catch (err) {
       logger.error('Remux error', { error: (err as Error).message });
       if (!res.headersSent) {
-        res.status(500).json({ error: 'Internal remux error', detail: (err as Error).message });
+        const status = err instanceof SsrfBlockedError ? 403 : 500;
+        res.status(status).json({ error: 'Internal remux error', detail: (err as Error).message });
       }
     }
   };
@@ -769,6 +869,12 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
       res.status(400).json({ error: 'Invalid HLS stream token' });
       return;
     }
+    try {
+      await validatePairUrls(pair, config);
+    } catch (err) {
+      res.status(403).json({ error: (err as Error).message });
+      return;
+    }
     await handleHlsPlaylist(req, res, token, pair, getStreamBaseUrl(req, config), config, logger);
   });
 
@@ -784,11 +890,13 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
       return;
     }
     try {
+      await validatePairUrls(pair, config);
       await handleHlsSegment(req, res, token, index, pair, config, logger, segmentCache);
     } catch (err) {
       logger.error('HLS segment error', { error: (err as Error).message });
       if (!res.headersSent) {
-        res.status(500).json({ error: 'Internal HLS segment error' });
+        const status = err instanceof SsrfBlockedError ? 403 : 500;
+        res.status(status).json({ error: 'Internal HLS segment error' });
       } else if (!res.writableEnded) {
         res.end();
       }

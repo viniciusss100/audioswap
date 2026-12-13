@@ -37,11 +37,11 @@ A lista do Stremio/Nuvio é **só HLS** (o fMP4 progressivo não permite avança
 
 Quando o add-on busca os streams no add-on de origem, ele monta os pares por pontuação:
 
-- **Sincronia primeiro:** a fonte de áudio precisa ser o mesmo corte/edição do vídeo. Quando o add-on de origem informa a duração (`⏱️`), o add-on compara as durações e descarta fontes com diferença grande (ex.: 75s a mais). Sem duração, usa resolução, fonte (ATV/AMZN/BluRay) e grupo de release como proxy.
-- **Grupos brasileiros:** os grupos do perfil Nuvio **BR Best Quality** (regras Sterzeck) são tratados como fonte de áudio. Eles não são escolhidos como vídeo quando existe um vídeo de outro grupo. Como áudio, ganham prioridade quando o corte é compatível e o tamanho é próximo; se existir um arquivo **menor com duração/edição compatível**, ele vence o grupo BR. A lista fica em `src/brazilianGroups.ts`.
+- **Sincronia primeiro:** a fonte de áudio precisa ser o mesmo corte/edição do vídeo. Quando o add-on de origem informa a duração (`⏱️`, inclusive formato `1:30:00`; tamanhos como `700MB` não são lidos como duração), pares com diferença **maior que 60s são rejeitados** (hard reject). Sem duração, usa resolução, fonte (ATV/AMZN/BluRay) e grupo de release como proxy. Episódio diferente também é rejeitado sem fallback: se tudo vier tagueado para outro episódio, a lista volta vazia.
+- **Grupos brasileiros:** os grupos do perfil Nuvio **BR Best Quality** (regras Sterzeck) são tratados como fonte de áudio. Vídeo limpo (sem dublagem/grupo BR) recebe um **bônus** na pontuação — ele desempata a favor da faixa original, mas não substitui um dual 2160p por um limpo 360p (a diferença de resolução vence o bônus). Como áudio, ganham prioridade quando o corte é compatível e o tamanho é próximo; se existir um arquivo **menor com duração/edição compatível**, ele vence o grupo BR. A lista fica em `src/brazilianGroups.ts`.
 - **Vídeo:** resolução (2160p > 1080p > 720p), fonte (REMUX > BluRay > WEB-DL > WEBRip), HDR e tamanho maior.
 - **Áudio:** depois da sincronia, exige uma marca de dublagem/idioma (ou uma das palavras-chave configuradas) e prefere **1080p/720p com arquivo menor**, porque só a faixa de áudio é usada.
-- **Validação da faixa dublada:** só vira opção a fonte com evidência real de PT-BR — idioma informado pelo add-on (`audioLanguages`, `languages`, `tags`, `🇧🇷`), keyword configurada (`dublado`, `pt-br`, `ptbr`, `portugues`, `brazilian`) ou grupo brasileiro da lista. `dual-audio` sozinho, idioma genérico ou PT-PT não bastam.
+- **Validação da faixa dublada:** só vira opção a fonte com evidência real de PT-BR — idioma informado pelo add-on (`audioLanguages`, `languages`, `tags`, `🇧🇷`), keyword forte (`dublado`, `pt-br`, `ptbr`, `brazilian`) ou grupo brasileiro da lista. `dual-audio` sozinho, idioma genérico, `Brazil`/`Nacional` sozinhos não bastam. **Evidência contrária forte veta a validação mesmo com grupo BR:** PT-PT (`🇵🇹`), espanhol/latino, negação (`SEM.DUBLADO`) e somente legenda (`LEGENDADO` sem `DUBLADO`). Se o add-on secundário não tiver nenhuma fonte PT-BR validada, o pareamento volta a usar o áudio do add-on principal.
 - **Combinação:** até **`MAX_DUB_PAIRS`** opções dubladas (padrão 12), ordenadas pela soma das notas. Não existem opções “originais sem dublagem”.
 - Se houver um add-on secundário só de áudio, ele é usado como fonte de áudio e o ranking de vídeo vem do add-on principal.
 - Streams sem evidência de dublagem PT-BR **nunca** são usados como áudio.
@@ -76,6 +76,8 @@ O add-on consulta o manifesto de origem **pelo servidor**, não pela TV. Isso si
 Para add-ons locais em container, prefira o nome do serviço:
 
 - AIOStreams: `http://aiostreams:3054/stremio/<uuid>/<senha>/manifest.json`
+
+Nomes de container/LAN são bloqueados pela política SSRF por padrão: libere o host exato com `ALLOW_PRIVATE_HOSTS=aiostreams:3054` (ver Segurança).
 
 Para um add-on que roda como processo nativo no host, use o IP da LAN do servidor. `127.0.0.1`/`localhost` sempre aponta para dentro do container.
 
@@ -119,13 +121,13 @@ Para vídeo 4K, o caminho e o buffer da mídia importam mais que o caminho do ma
 
 ## Segurança
 
-- **Tokens assinados (HMAC):** as URLs de playback (`/remux`, `/hls`) e o token de configuração são assinados com `TOKEN_SECRET`. Tokens antigos/não assinados deixam de funcionar; regenere a URL no `/configure`.
-- **Admin Token:** `/api/pairs`, `/api/test-addon`, `/api/upstream-streams`, `/api/sign-config` e `/api/diagnose` (raiz) exigem `X-Admin-Token` ou acesso via localhost. Cole o `ADMIN_TOKEN` no campo do `/configure`.
+- **Tokens cifrados (AES-256-GCM):** as URLs de playback (`/remux`, `/hls`) e o token de configuração são **cifrados** com chave derivada do `TOKEN_SECRET` (tipos separados: token de config não serve como playback e vice-versa), então credenciais/URLs do upstream não são legíveis a partir do link. Playback expira em `PLAYBACK_TOKEN_TTL_HOURS` (padrão 12h, uma sessão de filme); config em `CONFIG_TOKEN_TTL_DAYS` (padrão 365). **Revogação:** aumentar `TOKEN_VERSION` invalida todos os tokens já emitidos. **Migração:** tokens antigos (HMAC) são rejeitados — links instalados quebram e precisam ser regenerados no `/configure`.
+- **Admin Token:** `/api/pairs`, `/api/test-addon`, `/api/upstream-streams`, `/api/sign-config` e `/api/diagnose` (raiz) exigem `X-Admin-Token`. Sem token, o atalho loopback só vale para acesso **direto** local (socket loopback + `Host` localhost, sem headers de proxy): atrás de túnel/reverse-proxy, `X-Forwarded-For`/`Forwarded` ou `Host` não-localhost invalidam o atalho, então tráfego externo nunca vira admin. `ALLOWED_HOSTS` restringe as superfícies admin/configure a hosts específicos. Com `PUBLIC_URL` pública, a inicialização **falha** sem `ADMIN_TOKEN` forte (≥16) e `TOKEN_SECRET` forte (≥32); dev local puro (localhost) continua funcionando sem eles.
 - **CORS restrito:** apenas manifesto, `/stream`, `/remux` e `/hls` aceitam CORS `*`. As APIs administrativas não aceitam CORS, evitando leitura de pares/tokens por sites de terceiros.
 - **Headers de proxy:** somente `authorization`, `cookie`, `referer`, `user-agent`, `origin` e `x-*`, com limite de tamanho e sem CRLF/NUL. O `ffmpeg`/`ffprobe` usam `-protocol_whitelist` e `-format_whitelist`.
-- **Rede privada:** `ALLOW_PRIVATE_NETWORK=true` libera add-ons locais/LAN. Com `false`, URLs privadas são bloqueadas nas APIs administrativas; o token assinado continua sendo a credencial do dono.
+- **Rede privada / SSRF:** manifest e mídia seguem a mesma política — IPs não-públicos (faixas especiais IANA v4/v6, CGNAT, link-local/metadata, `::ffff:` mapped), `localhost.` com ponto, `host.docker.internal`, `*.internal` e nomes de container sem ponto são bloqueados, inclusive via resolução DNS e a cada redirect do fetch upstream. Add-ons locais/LAN são liberados **explicitamente** por `ALLOW_PRIVATE_HOSTS=host:porta,...` (ex.: `aiostreams:3054,192.168.1.50:7000`); sem porta, qualquer porta daquele host. `ALLOW_PRIVATE_NETWORK=true` é o opt-in global legado (libera tudo) e deve ser evitado. Limitação residual: para FFmpeg/ffprobe a URL é validada (com DNS) antes do spawn, mas não há pinning de IP — um rebinding entre a validação e a conexão do FFmpeg, ou um redirect interno do próprio FFmpeg, ainda pode alcançar rede privada; as whitelists de protocolo/formato limitam o impacto.
 - **Logs:** URLs privadas são substituídas por `[url]` e `sessionKey` vira um hash curto; tokens de debrid não aparecem nos logs.
-- **Limites:** `MAX_ACTIVE_SESSIONS` (16) e `MAX_FFMPEG_PROCESSES` (24) evitam esgotar CPU/RAM com sessões abertas.
+- **Limites:** `MAX_ACTIVE_SESSIONS` (16), `MAX_FFMPEG_PROCESSES` (24) e o semáforo global `MAX_CHILD_PROCESSES` (FFmpeg + ffprobe + extrações; padrão = `MAX_FFMPEG_PROCESSES`) evitam esgotar CPU/RAM. Probe tem dedup in-flight e cache negativo curto; stdout/stderr do ffprobe têm teto de bytes com kill; a extração de áudio é limitada por `-fs` ao orçamento do cache. Respostas do upstream têm teto de bytes (`UPSTREAM_MAX_BYTES`, padrão 5 MiB) e de streams (`UPSTREAM_MAX_STREAMS`, padrão 500), com normalização defensiva que descarta só o item malformado.
 
 ## Modos de saída (a lista do Stremio usa apenas HLS)
 
@@ -201,11 +203,19 @@ No `docker-compose.yml`, a imagem publicada é `ghcr.io/${GHCR_OWNER:-viniciusss
 | `HOST` | `0.0.0.0` | Endereço de bind |
 | `PUBLIC_URL` | `http://localhost:7004` | URL pública usada no manifesto e no `/configure` |
 | `STREAM_BASE_URL` | _(vazio)_ | URL direta usada nas URLs de mídia (`/remux`, `/hls`). Se vazio, usa `PUBLIC_URL`. Use o domínio do NPM para evitar o buffering do Cloudflare Tunnel. |
-| `TOKEN_SECRET` | _aleatório por processo_ | Segredo HMAC para tokens de playback/config. **Defina e mantenha** para as URLs sobreviverem a restarts. |
-| `ADMIN_TOKEN` | _(vazio)_ | Token das APIs administrativas (`X-Admin-Token`). Vazio = somente localhost. |
-| `ALLOW_PRIVATE_NETWORK` | `false` | Permite add-ons locais/LAN (`true` neste deploy). |
+| `TOKEN_SECRET` | _aleatório por processo_ | Segredo dos tokens cifrados (AES-256-GCM). **Defina e mantenha** (≥32 caracteres; obrigatório com `PUBLIC_URL` pública) para as URLs sobreviverem a restarts. |
+| `TOKEN_VERSION` | `1` | Versão dos tokens; aumentar revoga todos os tokens emitidos. |
+| `PLAYBACK_TOKEN_TTL_HOURS` | `12` | Validade do token de playback (sessão de filme). |
+| `CONFIG_TOKEN_TTL_DAYS` | `365` | Validade do token de configuração. |
+| `ADMIN_TOKEN` | _(vazio)_ | Token das APIs administrativas (`X-Admin-Token`). Vazio = somente loopback direto com `Host` localhost (sem proxy). Obrigatório (≥16) com `PUBLIC_URL` pública. |
+| `ALLOWED_HOSTS` | _(vazio)_ | Allowlist de `Host` para superfícies admin/configure (ex.: `addon.example,localhost`). |
+| `ALLOW_PRIVATE_HOSTS` | _(vazio)_ | Allowlist explícita de hosts privados `host:porta,...` para add-ons locais/LAN (ex.: `aiostreams:3054`). |
+| `ALLOW_PRIVATE_NETWORK` | `false` | Legado: libera **toda** a rede privada. Prefira `ALLOW_PRIVATE_HOSTS`. |
 | `MAX_ACTIVE_SESSIONS` | `16` | Limite de sessões `/remux` simultâneas. |
 | `MAX_FFMPEG_PROCESSES` | `24` | Limite de processos FFmpeg simultâneos. |
+| `MAX_CHILD_PROCESSES` | _= MAX_FFMPEG_PROCESSES_ | Semáforo global FFmpeg + ffprobe + extrações. |
+| `UPSTREAM_MAX_BYTES` | `5242880` | Teto de bytes da resposta do upstream (5 MiB). |
+| `UPSTREAM_MAX_STREAMS` | `500` | Máximo de streams aceitos do upstream. |
 | `AUDIO_CACHE_DIR` | `./data/audio-cache` | Onde ficam os áudios extraídos (`.mka`). |
 | `AUDIO_CACHE_MAX_BYTES` | `2147483648` | Limite total do cache de áudio (2 GB). |
 | `AUDIO_CACHE_TTL_MS` | `21600000` | TTL do áudio extraído (6 h). |
@@ -228,8 +238,8 @@ No `docker-compose.yml`, a imagem publicada é `ghcr.io/${GHCR_OWNER:-viniciusss
 
 1. **Interface Web (`/configure`):**
    Acesse `http://localhost:7004/configure` (ou o domínio público), informe o **Admin Token** (`ADMIN_TOKEN` do `.env`) e preencha a URL do add-on de origem, o add-on secundário de áudio, as palavras-chave, o modo de áudio e o formato. As palavras-chave padrão são `dublado, pt-br, ptbr, portugues, brazilian`; as keywords ruins vêm de `BAD_KEYWORDS` (`luanharper,hditunes,dual-lat`) e ambas são editáveis.
-   - Clique em **Gerar URL do Add-on** (a URL é assinada com HMAC) e em **Instalar no Stremio**, ou copie a URL do `/manifest.json` para o **Stremio**/**Nuvio**.
-   - Sem o Admin Token, as APIs administrativas só funcionam via localhost.
+   - Clique em **Gerar URL do Add-on** (o token é cifrado com AES-256-GCM) e em **Instalar no Stremio**, ou copie a URL do `/manifest.json` para o **Stremio**/**Nuvio**.
+   - Sem o Admin Token, as APIs administrativas só funcionam via loopback direto com `Host` localhost (atrás de túnel/proxy, defina `ADMIN_TOKEN`).
 
 2. **Uso Direto via Query Params (admin/localhost):**
    - Stream Stremio: `GET /stream/movie/tt0000000.json?videoUrl=...&audioUrl=...&audioMode=replace&format=fmp4`

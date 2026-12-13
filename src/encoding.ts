@@ -1,31 +1,88 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:crypto';
 import type { AudioMode, OutputFormat } from './config.js';
+import { normalizeHttpUrl, parseHttpUrl } from './ssrf.js';
 import type { AddonUserConfig, StreamPairConfig } from './types.js';
 
-const TOKEN_SECRET = process.env.TOKEN_SECRET || randomBytes(32).toString('hex');
+export { isPrivateHostname } from './ssrf.js';
 
-function signPayload(payload: string): string {
-  return createHmac('sha256', TOKEN_SECRET).update(payload).digest('base64url');
+/**
+ * Tokens are AES-256-GCM encrypted (key derived from TOKEN_SECRET via HKDF,
+ * separated per token type) so upstream URLs/credentials inside them are not
+ * readable by whoever holds the link. Payload carries type, TOKEN_VERSION,
+ * iat and exp: playback tokens expire (PLAYBACK_TOKEN_TTL_HOURS, default 12h
+ * — a film session), config tokens live longer (CONFIG_TOKEN_TTL_DAYS,
+ * default 365). Bumping TOKEN_VERSION revokes every previously issued token.
+ * Legacy HMAC-only tokens are rejected cleanly; regenerate links in /configure.
+ */
+const TOKEN_MARKER = 'v2';
+const fallbackSecret = randomBytes(32).toString('hex');
+
+function tokenSecret(): string {
+  return process.env.TOKEN_SECRET || fallbackSecret;
 }
 
-function signaturesMatch(received: string, expected: string): boolean {
-  const a = Buffer.from(received);
-  const b = Buffer.from(expected);
-  return a.length === b.length && timingSafeEqual(a, b);
+function tokenVersion(): number {
+  const parsed = Number.parseInt(process.env.TOKEN_VERSION || '1', 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
 }
 
-function packSigned(obj: unknown): string {
-  const payload = encodeBase64Url(obj);
-  return `${payload}.${signPayload(payload)}`;
+function ttlMs(envName: string, fallback: number, unitMs: number): number {
+  const parsed = Number.parseInt(process.env[envName] || '', 10);
+  return (Number.isFinite(parsed) && parsed > 0 ? parsed : fallback) * unitMs;
 }
 
-function unpackSigned<T>(token: string): T | null {
+type TokenType = 'playback' | 'config';
+
+function tokenKey(type: TokenType): Buffer {
+  return Buffer.from(
+    hkdfSync('sha256', tokenSecret(), 'audioswap-token-v2', `audioswap:${type}`, 32)
+  );
+}
+
+interface TokenEnvelope<T> {
+  typ: TokenType;
+  ver: number;
+  iat: number;
+  exp: number;
+  data: T;
+}
+
+function packEncrypted<T>(type: TokenType, data: T): string {
+  const now = Date.now();
+  const ttl =
+    type === 'playback'
+      ? ttlMs('PLAYBACK_TOKEN_TTL_HOURS', 12, 60 * 60 * 1000)
+      : ttlMs('CONFIG_TOKEN_TTL_DAYS', 365, 24 * 60 * 60 * 1000);
+  const envelope: TokenEnvelope<T> = { typ: type, ver: tokenVersion(), iat: now, exp: now + ttl, data };
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', tokenKey(type), iv);
+  const ciphertext = Buffer.concat([
+    cipher.update(JSON.stringify(envelope), 'utf8'),
+    cipher.final(),
+  ]);
+  const packed = Buffer.concat([iv, cipher.getAuthTag(), ciphertext]).toString('base64url');
+  return `${packed}.${TOKEN_MARKER}`;
+}
+
+function unpackEncrypted<T>(token: string, type: TokenType): T | null {
   const separator = token.lastIndexOf('.');
-  if (separator <= 0 || separator >= token.length - 1) return null;
-  const payload = token.slice(0, separator);
-  const signature = token.slice(separator + 1);
-  if (!signaturesMatch(signature, signPayload(payload))) return null;
-  return decodeBase64Url<T>(payload);
+  if (separator <= 0 || token.slice(separator + 1) !== TOKEN_MARKER) return null;
+  try {
+    const raw = Buffer.from(token.slice(0, separator), 'base64url');
+    if (raw.length < 12 + 16 + 1) return null;
+    const iv = raw.subarray(0, 12);
+    const tag = raw.subarray(12, 28);
+    const ciphertext = raw.subarray(28);
+    const decipher = createDecipheriv('aes-256-gcm', tokenKey(type), iv);
+    decipher.setAuthTag(tag);
+    const json = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+    const envelope = JSON.parse(json) as TokenEnvelope<T>;
+    if (envelope.typ !== type || envelope.ver !== tokenVersion()) return null;
+    if (typeof envelope.exp !== 'number' || envelope.exp < Date.now() - 60_000) return null;
+    return envelope.data;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -38,37 +95,10 @@ export function isValidSignedTokenFormat(token: string): boolean {
 }
 
 export function isValidHttpUrl(raw: string): boolean {
-  try {
-    const parsed = new URL(raw);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
-    if (parsed.username || parsed.password) return false;
-    return parsed.hostname.length > 0;
-  } catch {
-    return false;
-  }
+  return parseHttpUrl(raw) !== null;
 }
 
-/** Literal private/loopback hosts (DNS rebinding is handled by signed tokens). */
-export function isPrivateHostname(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (!host) return true;
-  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return true;
-  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) {
-    const [a, b] = host.split('.').map(Number);
-    return (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168)
-    );
-  }
-  if (host.includes(':')) {
-    return host === '::1' || host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80');
-  }
-  return false;
-}
+export { normalizeHttpUrl };
 
 export function normalizeAudioMode(raw: unknown, fallback: AudioMode = 'replace'): AudioMode {
   if (raw === 'replace' || raw === 'add' || raw === 'add-keep-original' || raw === 'original') {
@@ -122,7 +152,7 @@ export function encodeStreamPairToken(pair: StreamPairConfig): string {
   };
   if (pair.videoHeaders) compact.videoHeaders = pair.videoHeaders;
   if (pair.audioHeaders) compact.audioHeaders = pair.audioHeaders;
-  return packSigned(compact);
+  return packEncrypted('playback', compact);
 }
 
 export function sanitizeHeaders(raw: unknown): Record<string, string> | undefined {
@@ -146,7 +176,7 @@ export function decodeStreamPairToken(
   token: string,
   defaults: { audioMode: AudioMode; format: OutputFormat } = { audioMode: 'replace', format: 'fmp4' }
 ): StreamPairConfig | null {
-  const raw = unpackSigned<Partial<StreamPairConfig>>(token);
+  const raw = unpackEncrypted<Partial<StreamPairConfig>>(token, 'playback');
   if (!raw || typeof raw.videoUrl !== 'string' || typeof raw.audioUrl !== 'string') {
     return null;
   }
@@ -154,8 +184,8 @@ export function decodeStreamPairToken(
     return null;
   }
   const result: StreamPairConfig = {
-    videoUrl: raw.videoUrl,
-    audioUrl: raw.audioUrl,
+    videoUrl: normalizeHttpUrl(raw.videoUrl) || raw.videoUrl,
+    audioUrl: normalizeHttpUrl(raw.audioUrl) || raw.audioUrl,
     audioMode: normalizeAudioMode(raw.audioMode, defaults.audioMode),
     format: normalizeOutputFormat(raw.format, defaults.format),
     audioOffsetMs: normalizeOffsetMs(raw.audioOffsetMs),
@@ -170,14 +200,14 @@ export function decodeStreamPairToken(
 }
 
 export function encodeAddonConfig(config: AddonUserConfig): string {
-  return packSigned(config);
+  return packEncrypted('config', config);
 }
 
 export function decodeAddonConfig(
   token: string,
   defaults: { audioMode: AudioMode; format: OutputFormat } = { audioMode: 'replace', format: 'fmp4' }
 ): AddonUserConfig | null {
-  const raw = unpackSigned<Record<string, unknown>>(token);
+  const raw = unpackEncrypted<Record<string, unknown>>(token, 'config');
   if (!raw || typeof raw !== 'object') {
     return null;
   }
@@ -195,8 +225,8 @@ export function decodeAddonConfig(
       ) {
         pairs.push({
           id: typeof candidate.id === 'string' ? candidate.id.slice(0, 120) : undefined,
-          videoUrl: candidate.videoUrl,
-          audioUrl: candidate.audioUrl,
+          videoUrl: normalizeHttpUrl(candidate.videoUrl) || candidate.videoUrl,
+          audioUrl: normalizeHttpUrl(candidate.audioUrl) || candidate.audioUrl,
           audioMode: normalizeAudioMode(candidate.audioMode, defaults.audioMode),
           format: normalizeOutputFormat(candidate.format, defaults.format),
           audioOffsetMs: normalizeOffsetMs(candidate.audioOffsetMs),
@@ -215,13 +245,13 @@ export function decodeAddonConfig(
   }
 
   const upstreamManifestUrl =
-    typeof raw.upstreamManifestUrl === 'string' && isValidHttpUrl(raw.upstreamManifestUrl)
-      ? raw.upstreamManifestUrl
+    typeof raw.upstreamManifestUrl === 'string'
+      ? normalizeHttpUrl(raw.upstreamManifestUrl) || undefined
       : undefined;
 
   const audioAddonManifestUrl =
-    typeof raw.audioAddonManifestUrl === 'string' && isValidHttpUrl(raw.audioAddonManifestUrl)
-      ? raw.audioAddonManifestUrl
+    typeof raw.audioAddonManifestUrl === 'string'
+      ? normalizeHttpUrl(raw.audioAddonManifestUrl) || undefined
       : undefined;
 
   const audioKeywords = Array.isArray(raw.audioKeywords)

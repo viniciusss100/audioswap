@@ -1,11 +1,13 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { mkdir, readdir, rename, stat, unlink } from 'node:fs/promises';
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdir, readdir, rename, stat, truncate, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { selectAudioTrackIndex } from './audioTrack.js';
 import type { AppConfig } from './config.js';
 import { buildInputNetworkArgs } from './ffmpeg.js';
 import type { Logger } from './logger.js';
+import { tryAcquireChildProcess } from './processLimit.js';
+import { assertUrlAllowed, normalizeHttpUrl } from './ssrf.js';
 import type { StreamPairConfig } from './types.js';
 
 interface Extraction {
@@ -43,74 +45,60 @@ async function fileExists(path: string): Promise<boolean> {
   }
 }
 
-async function startExtraction(
+/**
+ * Starts extraction synchronously reserving the slot and registering the
+ * placeholder entry before any await, so concurrent callers for the same
+ * audio share one extraction and the concurrency cap cannot be raced.
+ * The output is hard-capped with `-fs` at the cache budget so a hostile or
+ * endless upstream cannot fill the disk before the post-download check.
+ */
+function startExtraction(
   pair: StreamPairConfig,
   trackIndex: number,
   path: string,
   config: AppConfig,
   logger: Logger
-): Promise<string | undefined> {
-  if (activeExtractions >= config.maxAudioExtractions) return undefined;
-  await mkdir(config.audioCacheDir, { recursive: true });
-
-  const tmp = `${path}.part-${process.pid}-${Date.now()}`;
-  const args = [
-    '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
-    ...buildInputNetworkArgs(pair.audioUrl, config, pair.audioHeaders),
-    '-i', pair.audioUrl,
-    '-map', `0:${trackIndex}`,
-    '-c:a', 'copy',
-    '-vn', '-sn', '-dn',
-    '-f', 'matroska',
-    tmp,
-  ];
-
-  activeExtractions += 1;
-  const child = spawn(config.ffmpegPath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
-  activeProcesses.add(child);
-  let stderr = '';
-  child.stderr?.on('data', (chunk: Buffer) => {
-    stderr = (stderr + chunk.toString('utf8')).slice(-2000);
-  });
-
-  const timer = setTimeout(() => {
-    child.kill('SIGKILL');
-  }, EXTRACTION_TIMEOUT_MS);
-  timer.unref();
+): void {
+  if (extractions.has(path)) return;
+  if (activeExtractions >= config.maxAudioExtractions) return;
+  const releaseSlot = tryAcquireChildProcess(config.maxChildProcesses);
+  if (!releaseSlot) return;
 
   const entry: Extraction = { path, ready: false, startedAt: Date.now() };
   extractions.set(path, entry);
+  activeExtractions += 1;
 
-  child.on('error', async (err) => {
-    clearTimeout(timer);
-    activeExtractions -= 1;
-    activeProcesses.delete(child);
-    extractions.delete(path);
-    await unlink(tmp).catch(() => undefined);
-    failedUntil.set(path, Date.now() + 5 * 60 * 1000);
-    logger.warn('Audio extraction spawn failed', { error: err.message });
-  });
+  const tmp = `${path}.part-${process.pid}-${randomBytes(6).toString('hex')}`;
+  let settled = false;
+  let child: ChildProcess | null = null;
+  let timer: NodeJS.Timeout | null = null;
 
-  child.on('close', async (code) => {
-    clearTimeout(timer);
-    activeExtractions -= 1;
-    activeProcesses.delete(child);
-
-    if (code !== 0) {
-      extractions.delete(path);
+  const finalize = async (ok: boolean, detail?: string): Promise<void> => {
+    if (settled) return;
+    settled = true;
+    if (timer) clearTimeout(timer);
+    activeExtractions = Math.max(0, activeExtractions - 1);
+    if (child) activeProcesses.delete(child);
+    releaseSlot();
+    if (!ok) {
+      if (extractions.get(path) === entry) extractions.delete(path);
       await unlink(tmp).catch(() => undefined);
       failedUntil.set(path, Date.now() + 5 * 60 * 1000);
-      logger.warn('Audio extraction failed', { code, detail: stderr.slice(-500) });
+      if (detail) logger.warn('Audio extraction failed', { detail: detail.slice(-500) });
       return;
     }
-
     try {
       const info = await stat(tmp);
-      if (info.size <= 0 || info.size > config.audioCacheMaxBytes) {
+      // -fs is approximate (checked per packet); hard-truncate any overshoot
+      // so the cache budget is never exceeded on disk.
+      if (info.size > config.audioCacheMaxBytes) {
+        await truncate(tmp, config.audioCacheMaxBytes);
+      }
+      if (info.size <= 0) {
+        if (extractions.get(path) === entry) extractions.delete(path);
         await unlink(tmp).catch(() => undefined);
-        extractions.delete(path);
         failedUntil.set(path, Date.now() + 5 * 60 * 1000);
-        logger.warn('Audio extraction discarded (empty/oversized)', { sizeBytes: info.size });
+        logger.warn('Audio extraction discarded (empty)', { sizeBytes: info.size });
         return;
       }
       await rename(tmp, path);
@@ -118,14 +106,49 @@ async function startExtraction(
       failedUntil.delete(path);
       logger.info('Audio extracted to local cache', { sizeBytes: info.size });
     } catch (err) {
-      extractions.delete(path);
+      if (extractions.get(path) === entry) extractions.delete(path);
       await unlink(tmp).catch(() => undefined);
       failedUntil.set(path, Date.now() + 5 * 60 * 1000);
       logger.warn('Audio extraction finalize failed', { error: (err as Error).message });
     }
-  });
+  };
 
-  return undefined;
+  void (async () => {
+    try {
+      await mkdir(config.audioCacheDir, { recursive: true });
+      const target = await assertUrlAllowed(pair.audioUrl, config);
+      const args = [
+        '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
+        ...buildInputNetworkArgs(target.href, config, pair.audioHeaders),
+        '-i', target.href,
+        '-map', `0:${trackIndex}`,
+        '-c:a', 'copy',
+        '-vn', '-sn', '-dn',
+        '-fs',
+        String(
+          config.audioCacheMaxBytes > 131_072
+            ? config.audioCacheMaxBytes - 65_536
+            : Math.max(1024, Math.floor(config.audioCacheMaxBytes / 2))
+        ),
+        '-f', 'matroska',
+        tmp,
+      ];
+      child = spawn(config.ffmpegPath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+      activeProcesses.add(child);
+      let stderr = '';
+      child.stderr?.on('data', (chunk: Buffer) => {
+        stderr = (stderr + chunk.toString('utf8')).slice(-2000);
+      });
+      timer = setTimeout(() => child?.kill('SIGKILL'), EXTRACTION_TIMEOUT_MS);
+      timer.unref();
+      child.on('error', (err) => void finalize(false, err.message));
+      child.on('close', (code) =>
+        void finalize(code === 0, code === 0 ? undefined : stderr || `exit code ${code}`)
+      );
+    } catch (err) {
+      void finalize(false, (err as Error).message);
+    }
+  })();
 }
 
 /**
@@ -160,7 +183,14 @@ export async function getLocalAudioPath(
     return path;
   }
 
-  return startExtraction(pair, trackIndex, path, config, logger);
+  // Validate before reserving anything; a blocked URL must not spawn ffmpeg.
+  try {
+    await assertUrlAllowed(pair.audioUrl, config);
+  } catch {
+    return undefined;
+  }
+  startExtraction(pair, trackIndex, path, config, logger);
+  return undefined;
 }
 
 export function killAllAudioExtractions(reason = 'shutdown'): void {
@@ -191,7 +221,6 @@ async function sweepAudioCache(config: AppConfig, logger: Logger): Promise<void>
       const path = join(config.audioCacheDir, name);
       try {
         const info = await stat(path);
-        if (name.includes('.part-') && Date.now() - info.mtimeMs <= config.audioCacheTtlMs) continue;
         files.push({ path, size: info.size, mtimeMs: info.mtimeMs });
       } catch {
         // ignore
@@ -202,6 +231,9 @@ async function sweepAudioCache(config: AppConfig, logger: Logger): Promise<void>
     let total = files.reduce((sum, file) => sum + file.size, 0);
     files.sort((a, b) => a.mtimeMs - b.mtimeMs);
     for (const file of files) {
+      // Recent .part files may belong to an in-flight extraction: they count
+      // toward the total but are only removed once stale.
+      if (file.path.includes('.part-') && now - file.mtimeMs <= config.audioCacheTtlMs) continue;
       const expired = now - file.mtimeMs > config.audioCacheTtlMs;
       const overLimit = total > config.audioCacheMaxBytes;
       if (!expired && !overLimit) continue;

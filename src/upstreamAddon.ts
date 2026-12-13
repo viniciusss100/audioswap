@@ -2,6 +2,12 @@ import type { AppConfig, AudioMode, OutputFormat } from './config.js';
 import { isBrazilianReleaseGroup, normalizeReleaseGroup } from './brazilianGroups.js';
 import { isValidHttpUrl } from './encoding.js';
 import {
+  fetchWithSsrfGuard,
+  isLiteralUrlAllowed,
+  normalizeHttpUrl,
+  readBodyLimited,
+} from './ssrf.js';
+import {
   filenameFromLine,
   filenameFromUrl,
   formatBytes,
@@ -42,6 +48,68 @@ export function normalizeManifestBaseUrl(manifestUrl: string): string {
     .replace(/\/+$/, '');
 }
 
+const MAX_STREAM_FIELD_CHARS = 4096;
+
+function boundedString(value: unknown): string | undefined {
+  return typeof value === 'string' ? value.slice(0, MAX_STREAM_FIELD_CHARS) : undefined;
+}
+
+/**
+ * Defensive normalization of one upstream stream: wrong-typed fields are
+ * dropped (never thrown), strings are size-capped and the URL must be a
+ * literal-allowed HTTP(S) URL. Returns null for unusable items so a single
+ * malformed stream cannot take down the whole list.
+ */
+export function normalizeUpstreamStream(raw: unknown, config: AppConfig): UpstreamStremioStream | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const item = raw as Record<string, unknown>;
+  if (typeof item.url !== 'string') return null;
+  const url = normalizeHttpUrl(item.url);
+  if (!url || !isLiteralUrlAllowed(url, config)) return null;
+
+  const hintsRaw =
+    item.behaviorHints && typeof item.behaviorHints === 'object' && !Array.isArray(item.behaviorHints)
+      ? (item.behaviorHints as Record<string, unknown>)
+      : {};
+  const proxyRaw =
+    hintsRaw.proxyHeaders && typeof hintsRaw.proxyHeaders === 'object' && !Array.isArray(hintsRaw.proxyHeaders)
+      ? (hintsRaw.proxyHeaders as Record<string, unknown>)
+      : {};
+  const requestRaw =
+    proxyRaw.request && typeof proxyRaw.request === 'object' && !Array.isArray(proxyRaw.request)
+      ? (proxyRaw.request as Record<string, unknown>)
+      : undefined;
+  const request: Record<string, string> | undefined = requestRaw
+    ? Object.fromEntries(
+        Object.entries(requestRaw)
+          .filter(([, v]) => typeof v === 'string')
+          .slice(0, 32)
+          .map(([k, v]) => [k.slice(0, 128), (v as string).slice(0, 8192)])
+      )
+    : undefined;
+
+  const audioLanguages = Array.isArray(hintsRaw.audioLanguages)
+    ? hintsRaw.audioLanguages.filter((v): v is string => typeof v === 'string').slice(0, 32)
+    : undefined;
+
+  return {
+    name: boundedString(item.name),
+    title: boundedString(item.title),
+    description: boundedString(item.description),
+    url,
+    behaviorHints: {
+      filename: boundedString(hintsRaw.filename),
+      videoSize:
+        typeof hintsRaw.videoSize === 'number' && Number.isFinite(hintsRaw.videoSize) && hintsRaw.videoSize > 0
+          ? hintsRaw.videoSize
+          : undefined,
+      videoHash: boundedString(hintsRaw.videoHash),
+      audioLanguages,
+      proxyHeaders: request && Object.keys(request).length > 0 ? { request } : undefined,
+    },
+  };
+}
+
 export async function fetchUpstreamStreams(
   manifestUrl: string,
   type: string,
@@ -61,32 +129,45 @@ export async function fetchUpstreamStreams(
 
   try {
     logger.debug('Fetching upstream Stremio streams', { endpoint });
-    const res = await fetch(endpoint, {
-      headers: {
-        'User-Agent': config.userAgent,
-        Accept: 'application/json',
+    const { response: res } = await fetchWithSsrfGuard(
+      endpoint,
+      {
+        headers: {
+          'User-Agent': config.userAgent,
+          Accept: 'application/json',
+        },
+        signal: controller.signal,
       },
-      signal: controller.signal,
-    });
+      config
+    );
 
     if (!res.ok) {
       logger.warn('Upstream Stremio add-on returned non-OK', {
         endpoint,
         status: res.status,
       });
+      await res.body?.cancel().catch(() => undefined);
       return [];
     }
 
-    const body = (await res.json()) as { streams?: unknown };
+    const text = await readBodyLimited(res, config.upstreamMaxBytes);
+    let body: { streams?: unknown };
+    try {
+      body = JSON.parse(text) as { streams?: unknown };
+    } catch {
+      logger.warn('Upstream Stremio add-on returned invalid JSON', { endpoint });
+      return [];
+    }
     if (!body || !Array.isArray(body.streams)) {
       return [];
     }
 
-    return body.streams.filter((s): s is UpstreamStremioStream => {
-      if (!s || typeof s !== 'object') return false;
-      const url = (s as UpstreamStremioStream).url;
-      return typeof url === 'string' && isValidHttpUrl(url);
-    });
+    const streams: UpstreamStremioStream[] = [];
+    for (const raw of body.streams.slice(0, config.upstreamMaxStreams)) {
+      const normalized = normalizeUpstreamStream(raw, config);
+      if (normalized) streams.push(normalized);
+    }
+    return streams;
   } catch (err) {
     logger.warn('Failed to fetch upstream Stremio streams', {
       endpoint,
@@ -108,7 +189,7 @@ export function extractStreamMetadata(s: UpstreamStremioStream): { filename: str
 
   // 1. Filename: behaviorHints.filename -> a media-looking line in title/description
   //    (AIOStreams puts the filename on the last line) -> URL file/basename.
-  let filename = s.behaviorHints?.filename?.trim() || '';
+  let filename = typeof s.behaviorHints?.filename === 'string' ? s.behaviorHints.filename.trim() : '';
   if (!filename) {
     for (let i = lines.length - 1; i >= 0; i -= 1) {
       const candidate = filenameFromLine(lines[i]);
@@ -152,7 +233,15 @@ export function extractStreamMetadata(s: UpstreamStremioStream): { filename: str
 
 const AUDIO_TAG_RE =
   /\b(dub|dublado|dubbed|dual|duplo|pt[- ]?br|ptbr|portugues|português|nacional|brazilian|latam|latino|espanol|espanhol)\b/i;
-const BRAZIL_AUDIO_RE = /🇧🇷|pt[- ]?br|ptbr|dublado|nacional|brasil|brazil|brazilian/i;
+// Strong PT-BR evidence only: "Brazil" (e.g. the film Brazil.1985), "brasil"
+// and "nacional" alone do NOT prove a Brazilian dub track.
+const BRAZIL_AUDIO_RE = /🇧🇷|pt[- ]?br|ptbr|dublado|brazilian/i;
+// Strong contrary evidence vetoes PT-BR validation even with a BR group.
+const SPANISH_AUDIO_RE =
+  /🇪🇸|🇲🇽|\b(espanol|español|spanish|castellano|latino|latam|dual[-._ ]?lat)\b/i;
+const NEGATED_DUB_RE =
+  /\b(sem|nao|não|no)[._\s-]+(dublado|dub|pt[-._ ]?br|audio\s+pt)/i;
+const SUBTITLE_ONLY_RE = /\b(apenas|somente|só|so|only)[._\s-]+legend/i;
 const PORTUGAL_AUDIO_RE = /🇵🇹|pt[- ]?pt|ptpt/i;
 // Bare "dual" only says the file has two audio tracks, and "dual-audio"
 // alone does NOT prove the language. Only a PT/BR suffix counts as evidence.
@@ -219,6 +308,7 @@ interface DeclaredLanguages {
   ptPt: boolean;
   pt: boolean;
   nonPt: boolean;
+  spanish: boolean;
 }
 
 /**
@@ -267,7 +357,10 @@ export function declaredLanguages(
       value
     )
   );
-  return { explicit: values.length > 0, ptBr, ptPt, pt, nonPt };
+  const spanish = values.some((value) =>
+    /^(es|spa|spanish|espanol|español|castellano|latino|latam)$/.test(value)
+  );
+  return { explicit: values.length > 0, ptBr, ptPt, pt, nonPt, spanish };
 }
 
 function escapeRegExp(value: string): string {
@@ -357,13 +450,28 @@ export interface ReleaseMeta {
   edition: string;
 }
 
-function parseDurationInfo(text: string): { seconds: number; precise: boolean } {
-  const match = /(?:(\d+)h)?\s*(\d+)m(?:\s*:?\s*(\d+)s)?/.exec(text);
+export function parseDurationInfo(text: string): { seconds: number; precise: boolean } {
+  // Clock form first: 1:30:00 (h:mm:ss). Two-part clocks are ambiguous and
+  // intentionally not parsed.
+  const clock = /\b(\d{1,2}):([0-5]\d):([0-5]\d)\b/.exec(text);
+  if (clock) {
+    return {
+      seconds: Number(clock[1]) * 3600 + Number(clock[2]) * 60 + Number(clock[3]),
+      precise: true,
+    };
+  }
+  // 1h30m / 45m / 37m:15s / 2h. The (?![a-z0-9]) guard stops sizes such as
+  // 700MB or 4GB from being read as durations.
+  const match =
+    /(?:(\d+)h(?![a-z0-9])(?:\s*(\d+)m(?![a-z0-9]))?|(\d+)m(?![a-z0-9]))(?:\s*:?\s*(\d+)s(?![a-z0-9]))?/.exec(
+      text
+    );
   if (!match) return { seconds: 0, precise: false };
   const hours = Number.parseInt(match[1] || '0', 10);
-  const minutes = Number.parseInt(match[2] || '0', 10);
-  const seconds = match[3] !== undefined ? Number.parseInt(match[3], 10) : 0;
-  return { seconds: hours * 3600 + minutes * 60 + seconds, precise: match[3] !== undefined };
+  const minutes = Number.parseInt(match[2] || match[3] || '0', 10);
+  const seconds = match[4] !== undefined ? Number.parseInt(match[4], 10) : 0;
+  if (minutes > 600 || hours > 12) return { seconds: 0, precise: false };
+  return { seconds: hours * 3600 + minutes * 60 + seconds, precise: match[4] !== undefined };
 }
 
 function releaseSourceLabel(text: string): string {
@@ -499,13 +607,21 @@ export function scoreUpstreamStream(
         : 0;
   const release = buildReleaseMeta(text, resolutionRank, meta.filename);
   const isBrazilianGroup = isBrazilianReleaseGroup(release.releaseGroup);
+  // Strong contrary evidence (PT-PT, Spanish, "SEM DUBLADO", subtitles-only)
+  // vetoes validation even when a Brazilian group or PT-BR keyword is present.
+  const subtitleOnly =
+    SUBTITLE_ONLY_RE.test(text) ||
+    (/\blegendado\b/i.test(text) && !/dublado|pt[- ]?br|🇧🇷/i.test(text));
+  const contraryEvidence =
+    portugalAudio || declared.spanish || SPANISH_AUDIO_RE.test(text) ||
+    NEGATED_DUB_RE.test(text) || subtitleOnly;
   // Validation: a dubbed source must have real PT-BR evidence. Add-on
   // language metadata, explicit keywords/flags and Brazilian release groups
-  // all add up; "dual-audio" or generic Portuguese alone is not enough.
+  // count; "dual-audio", generic Portuguese, "Brazil"/"Nacional" alone don't.
   const ptBrAudio =
-    declared.ptBr ||
-    (brazilianAudio && !portugalAudio) ||
-    (isBrazilianGroup && (declared.pt || hasAudioTag));
+    !contraryEvidence &&
+    (declared.ptBr || brazilianAudio || isBrazilianGroup ||
+      (declared.pt && hasAudioTag && keywordHits > 0));
 
   const sizeBonus = sizeGb > 0 ? Math.min(12, Math.log10(Math.max(sizeGb, 0.1)) * 3) : 0;
   // Ad-injected / mangled releases lose most of their score and are skipped
@@ -647,34 +763,44 @@ export function autoPairStreams(
 
   const filterByEpisode = (streams: UpstreamStremioStream[]): UpstreamStremioStream[] => {
     if (!parseEpisodeId(options.contentId)) return streams;
-    const filtered = streams.filter((stream) => matchesRequestedEpisode(stream, options.contentId));
-    return filtered.length > 0 ? filtered : streams;
+    // Hard reject: if everything is tagged for another episode, return
+    // nothing rather than pairing the wrong episode.
+    return streams.filter((stream) => matchesRequestedEpisode(stream, options.contentId));
   };
 
   const primary = filterByEpisode(primaryStreams);
   const secondary = secondaryAudioStreams ? filterByEpisode(secondaryAudioStreams) : null;
 
   const rankedPrimary = rankStreams(primary, keywords, 'video', badKeywords);
-  // Prefer clean, non-dubbed, non-BR streams as the video source so the
-  // primary track isn't already dubbed when an original high-quality stream exists.
-  const cleanNonDubbed = rankedPrimary.filter(
-    (item) => !item.score.isBrazilianGroup && !item.score.ptBrAudio && !item.score.hasAudioTag
-  );
-  const nonPtBrVideos = rankedPrimary.filter(
-    (item) => !item.score.isBrazilianGroup && !item.score.ptBrAudio
-  );
-  const nonBrazilianVideos = rankedPrimary.filter((item) => !item.score.isBrazilianGroup);
-  const videoPoolBase =
-    cleanNonDubbed.length > 0
-      ? cleanNonDubbed
-      : nonPtBrVideos.length > 0
-        ? nonPtBrVideos
-        : nonBrazilianVideos.length > 0
-          ? nonBrazilianVideos
-          : rankedPrimary;
+  // Clean (non-dubbed, non-BR) video is a bonus, not a hard pool exclusion:
+  // it breaks ties toward an original track but must not replace a 2160p
+  // dual release with a 360p clean one (resolution gap outweighs the bonus).
+  const cleanVideoBonus = (item: RankedStream): number =>
+    !item.score.isBrazilianGroup && !item.score.ptBrAudio && !item.score.hasAudioTag
+      ? 120
+      : !item.score.isBrazilianGroup && !item.score.ptBrAudio
+        ? 40
+        : 0;
   // Hard exclusion: a release flagged by BAD_KEYWORDS must not appear in the
   // results at all (it is the usual cause of a shifted/ad-injected audio).
-  const videoPool = videoPoolBase.filter((item) => item.score.badKeywordHits === 0);
+  const nonBad = rankedPrimary.filter((item) => item.score.badKeywordHits === 0);
+  // BR-group releases stay audio-only unless their quality beats the best
+  // non-BR video by more than the clean bonus (2160p BR dual vs 360p clean).
+  const bestNonBr = Math.max(
+    0,
+    ...nonBad
+      .filter((item) => !item.score.isBrazilianGroup)
+      .map((item) => item.score.videoScore + cleanVideoBonus(item))
+  );
+  const videoPool = nonBad
+    .filter(
+      (item) =>
+        !item.score.isBrazilianGroup || bestNonBr === 0 || item.score.videoScore > bestNonBr
+    )
+    .sort(
+      (a, b) =>
+        b.score.videoScore + cleanVideoBonus(b) - (a.score.videoScore + cleanVideoBonus(a))
+    );
   const videoCandidates = videoPool.slice(0, 5);
 
   // The audio add-on can also provide a lighter 1080p/720p video fallback.
@@ -719,20 +845,29 @@ export function autoPairStreams(
     return merged;
   };
 
+  const primaryAudioPool = (): RankedStream[] => {
+    const rankedAudio = rankStreams(primary, keywords, 'audio', badKeywords);
+    const tagged = rankedAudio.filter((item) => item.score.hasAudioTag || item.score.keywordHits > 0);
+    return mergeAudioPool(tagged.length > 0 ? tagged : rankedAudio, 14, 6);
+  };
+  // Only validated PT-BR sources can be used as the dubbed audio. Anything
+  // with only a foreign-language track must not appear as a "dublado" option.
+  const validated = (pool: RankedStream[]): RankedStream[] =>
+    pool.filter((item) => item.score.badKeywordHits === 0 && item.score.ptBrAudio);
+
   let audioCandidates: RankedStream[];
   if (secondary && secondary.length > 0) {
     // A dedicated audio add-on is trusted: keep its own ranking, but size-aware.
-    audioCandidates = mergeAudioPool(rankStreams(secondary, keywords, 'audio', badKeywords), 10, 4);
+    audioCandidates = validated(
+      mergeAudioPool(rankStreams(secondary, keywords, 'audio', badKeywords), 10, 4)
+    );
+    // Secondary without any validated PT-BR must not hide primary dubs.
+    if (audioCandidates.length === 0) {
+      audioCandidates = validated(primaryAudioPool());
+    }
   } else {
-    const rankedAudio = rankStreams(primary, keywords, 'audio', badKeywords);
-    const tagged = rankedAudio.filter((item) => item.score.hasAudioTag || item.score.keywordHits > 0);
-    audioCandidates = mergeAudioPool(tagged.length > 0 ? tagged : rankedAudio, 14, 6);
+    audioCandidates = validated(primaryAudioPool());
   }
-  // Only validated PT-BR sources can be used as the dubbed audio. Anything
-  // with only a foreign-language track must not appear as a "dublado" option.
-  audioCandidates = audioCandidates.filter(
-    (item) => item.score.badKeywordHits === 0 && item.score.ptBrAudio
-  );
 
   const combos: Array<{ video: RankedStream; audio: RankedStream; combined: number }> = [];
   for (const video of videoCandidates) {
@@ -748,6 +883,13 @@ export function autoPairStreams(
         (Boolean(videoHash) && videoHash === audio.stream.behaviorHints?.videoHash) ||
         (video.score.filename === audio.score.filename && video.score.size === audio.score.size);
       if (sameRelease && !(isMultiAudioStream(video.stream) && video.score.ptBrAudio)) continue;
+      // Hard reject a different cut: known durations more than 60s apart
+      // cannot sync, no matter how good the other scores are.
+      const videoDuration = video.score.release.durationSeconds;
+      const audioDuration = audio.score.release.durationSeconds;
+      if (videoDuration > 0 && audioDuration > 0 && Math.abs(videoDuration - audioDuration) > 60) {
+        continue;
+      }
 
       // Sync first: same duration/edition/source beats a smaller but different cut.
       // BR groups are only a small tiebreaker when the cut matches; if no compatible
@@ -758,7 +900,7 @@ export function autoPairStreams(
       combos.push({
         video,
         audio,
-        combined: video.score.videoScore + sync + brBonus + audio.score.audioScore * 0.25,
+        combined: video.score.videoScore + cleanVideoBonus(video) + sync + brBonus + audio.score.audioScore * 0.25,
       });
     }
   }

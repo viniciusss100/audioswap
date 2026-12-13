@@ -1,6 +1,8 @@
-import { spawn } from 'node:child_process';
 import type { AppConfig } from './config.js';
+import { buildFfprobeNetworkArgs } from './ffmpeg.js';
+import { runFfprobe } from './ffprobe.js';
 import type { Logger } from './logger.js';
+import { assertUrlAllowed } from './ssrf.js';
 
 /**
  * Keyframe-aware seeking for on-demand HLS segments.
@@ -18,8 +20,6 @@ import type { Logger } from './logger.js';
 
 const CACHE_TTL_MS = 30 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 4096;
-const FFMPEG_FORMAT_WHITELIST =
-  'matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,mpegts,mpeg,avi,flv,hls';
 
 interface CacheEntry {
   keyframe: number;
@@ -36,19 +36,6 @@ function remember(key: string, keyframe: number): void {
   }
   cache.delete(key);
   cache.set(key, { keyframe, expiresAt: Date.now() + CACHE_TTL_MS });
-}
-
-function ffprobeHeadersArg(headers?: Record<string, string>): string | null {
-  if (!headers) return null;
-  const allowed = Object.entries(headers).filter(
-    ([name, value]) =>
-      /^(authorization|cookie|referer|user-agent|origin|x-[a-z0-9-]+)$/i.test(name) &&
-      typeof value === 'string' &&
-      value.length <= 8192 &&
-      !/[\r\n\0]/.test(value)
-  );
-  if (allowed.length === 0) return null;
-  return allowed.map(([name, value]) => `${name}: ${value}`).join('\r\n') + '\r\n';
 }
 
 /**
@@ -95,62 +82,34 @@ export async function findVideoKeyframeAtOrBefore(
 
   // The index lookup must stay fast: it runs before every segment request.
   const timeoutMs = Math.min(config.upstreamTimeoutMs, 6_000);
-  const args = [
-    '-v', 'error',
-    '-rw_timeout', String(timeoutMs * 1000),
-    '-user_agent', headers?.['User-Agent'] || headers?.['user-agent'] || config.userAgent,
-    '-protocol_whitelist', 'http,https,tcp,tls,crypto,httpproxy',
-    '-format_whitelist', FFMPEG_FORMAT_WHITELIST,
-    '-select_streams', 'v:0',
-    '-skip_frame', 'nokey',
-    '-read_intervals', `${target.toFixed(3)}%+#1`,
-    '-show_entries', 'frame=pts_time',
-    '-of', 'csv=p=0',
-  ];
-  const formattedHeaders = ffprobeHeadersArg(headers);
-  if (formattedHeaders) args.push('-headers', formattedHeaders);
-  args.push(url);
-
-  const promise = new Promise<number>((resolve) => {
-    let output = '';
-    let settled = false;
-    const finish = (keyframe: number | null) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
+  const promise = (async (): Promise<number> => {
+    try {
+      const urlTarget = await assertUrlAllowed(url, config);
+      const args = [
+        '-v', 'error',
+        ...buildFfprobeNetworkArgs(urlTarget.href, config, headers, timeoutMs),
+        '-select_streams', 'v:0',
+        '-skip_frame', 'nokey',
+        '-read_intervals', `${target.toFixed(3)}%+#1`,
+        '-show_entries', 'frame=pts_time',
+        '-of', 'csv=p=0',
+        urlTarget.href,
+      ];
+      const { stdout } = await runFfprobe(args, config, timeoutMs);
+      const keyframe = pickKeyframeAtOrBefore(stdout, target);
       if (keyframe !== null && keyframe >= 0 && keyframe <= target + 0.001) {
+        if (keyframe < target - 0.05) {
+          logger.debug('Snapped segment start to video keyframe', { requested: target, keyframe });
+        }
         remember(cacheKey, keyframe);
-        resolve(keyframe);
-      } else {
-        resolve(target);
+        return keyframe;
       }
-    };
-
-    const child = spawn(config.ffprobePath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      finish(null);
-    }, timeoutMs + 2_000);
-
-    child.stdout.on('data', (chunk: Buffer) => {
-      output += chunk.toString('utf8');
-    });
-    child.stderr.on('data', () => undefined);
-    child.on('error', (err) => {
-      logger.debug('Keyframe probe spawn failed', { error: err.message });
-      finish(null);
-    });
-    child.on('close', () => {
-      const keyframe = pickKeyframeAtOrBefore(output, target);
-      if (keyframe !== null && keyframe < target - 0.05) {
-        logger.debug('Snapped segment start to video keyframe', {
-          requested: target,
-          keyframe,
-        });
-      }
-      finish(keyframe);
-    });
-  });
+      return target;
+    } catch (err) {
+      logger.debug('Keyframe probe failed', { error: (err as Error).message });
+      return target;
+    }
+  })();
   inflight.set(cacheKey, promise);
   promise.finally(() => inflight.delete(cacheKey));
   return promise;

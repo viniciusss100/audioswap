@@ -64,17 +64,23 @@ export function buildStreamsForPairs(
   baseUrl: string
 ): StremioStream[] {
   const streams: StremioStream[] = [];
-  const seenUrls = new Set<string>();
+  // Dedup by pair identity, not by token: encrypted tokens use a random IV,
+  // so identical pairs intentionally produce different tokens.
+  const seenPairs = new Set<string>();
 
   for (const pair of pairs) {
     // The release's own audio is only a video source. Stream options are
     // always the PT-BR dubbed version of that video.
     if (pair.audioMode === 'original') continue;
 
+    const pairKey = JSON.stringify([
+      pair.videoUrl, pair.audioUrl, pair.audioMode, pair.format, pair.audioOffsetMs,
+      pair.videoHeaders || null, pair.audioHeaders || null,
+    ]);
+    if (seenPairs.has(pairKey)) continue;
+    seenPairs.add(pairKey);
     const token = encodeStreamPairToken(pair);
     const hlsUrl = `${baseUrl}/hls/${encodeURIComponent(token)}/playlist.m3u8`;
-    if (seenUrls.has(hlsUrl)) continue;
-    seenUrls.add(hlsUrl);
 
     const headerLine = pair.title ? `📌 ${pair.title}\n` : '';
     const videoLine = sourceLine('🎬', pair.videoFilename, pair.videoSize, pair.videoUrl);

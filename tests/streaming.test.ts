@@ -118,6 +118,8 @@ describe('Stremio Audio Swap end-to-end streaming', () => {
       HLS_SEGMENT_DURATION: '3',
       SESSION_IDLE_MS: '5000',
       STORE_PATH: path.join(tmpDir, 'pairs.json'),
+      // SSRF policy: test media/upstream servers run on loopback, allowlisted explicitly.
+      ALLOW_PRIVATE_HOSTS: '127.0.0.1',
     });
     const logger = createLogger('error');
     const instance = createApp(config, logger);

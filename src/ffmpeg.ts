@@ -2,6 +2,8 @@ import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import type { Readable } from 'node:stream';
 import type { AppConfig, OutputFormat } from './config.js';
 import type { Logger } from './logger.js';
+import { tryAcquireChildProcess } from './processLimit.js';
+import { normalizeHttpUrl } from './ssrf.js';
 import type { StreamPairConfig } from './types.js';
 
 export interface BuildFfmpegArgsOptions {
@@ -53,24 +55,51 @@ export function buildInputNetworkArgs(
   config: AppConfig,
   headers?: Record<string, string>
 ): string[] {
-  const args: string[] = [];
-  if (url.startsWith('http://') || url.startsWith('https://')) {
-    const customUa = headers?.['User-Agent'] || headers?.['user-agent'] || config.userAgent;
-    args.push(
-      '-protocol_whitelist', 'http,https,tcp,tls,crypto,httpproxy',
-      '-format_whitelist', FFMPEG_FORMAT_WHITELIST,
-      '-reconnect', '1',
-      '-reconnect_streamed', '1',
-      '-reconnect_delay_max', '5',
-      '-rw_timeout', String(config.upstreamTimeoutMs * 1000),
-      '-user_agent', customUa,
-      '-seekable', '1'
-    );
-    const formattedHeaders = formatHeadersArg(headers);
-    if (formattedHeaders) {
-      args.push('-headers', formattedHeaders);
-    }
+  // Normalize first so HTTP:// (uppercase scheme) gets the same network
+  // protections as http://; non-HTTP(S) inputs are rejected outright instead
+  // of silently spawning without whitelists/timeouts.
+  const normalized = normalizeHttpUrl(url);
+  if (!normalized) {
+    throw new Error(`URL de mídia inválida ou não HTTP(S): ${url.slice(0, 80)}`);
   }
+  const customUa = headers?.['User-Agent'] || headers?.['user-agent'] || config.userAgent;
+  const args = [
+    '-protocol_whitelist', 'http,https,tcp,tls,crypto,httpproxy',
+    '-format_whitelist', FFMPEG_FORMAT_WHITELIST,
+    '-reconnect', '1',
+    '-reconnect_streamed', '1',
+    '-reconnect_delay_max', '5',
+    '-rw_timeout', String(config.upstreamTimeoutMs * 1000),
+    '-user_agent', customUa,
+    '-seekable', '1',
+  ];
+  const formattedHeaders = formatHeadersArg(headers);
+  if (formattedHeaders) {
+    args.push('-headers', formattedHeaders);
+  }
+  return args;
+}
+
+/** Network args for ffprobe: same whitelists/timeout as ffmpeg inputs. */
+export function buildFfprobeNetworkArgs(
+  url: string,
+  config: AppConfig,
+  headers?: Record<string, string>,
+  timeoutMs: number = config.upstreamTimeoutMs
+): string[] {
+  const normalized = normalizeHttpUrl(url);
+  if (!normalized) {
+    throw new Error(`URL de mídia inválida ou não HTTP(S): ${url.slice(0, 80)}`);
+  }
+  const customUa = headers?.['User-Agent'] || headers?.['user-agent'] || config.userAgent;
+  const args = [
+    '-protocol_whitelist', 'http,https,tcp,tls,crypto,httpproxy',
+    '-format_whitelist', FFMPEG_FORMAT_WHITELIST,
+    '-rw_timeout', String(timeoutMs * 1000),
+    '-user_agent', customUa,
+  ];
+  const formattedHeaders = formatHeadersArg(headers);
+  if (formattedHeaders) args.push('-headers', formattedHeaders);
   return args;
 }
 
@@ -95,7 +124,7 @@ export function buildFfmpegArgs(options: BuildFfmpegArgsOptions): string[] {
   if (seekTarget && seekTarget > 0) {
     args.push('-ss', seekTarget.toFixed(3));
   }
-  args.push('-i', pair.videoUrl);
+  args.push('-i', normalizeHttpUrl(pair.videoUrl) || pair.videoUrl);
 
   const originalAudio = pair.audioMode === 'original';
   if (!originalAudio) {
@@ -120,7 +149,7 @@ export function buildFfmpegArgs(options: BuildFfmpegArgsOptions): string[] {
       if (pair.audioOffsetMs !== 0) {
         args.push('-itsoffset', (pair.audioOffsetMs / 1000).toFixed(3));
       }
-      args.push('-i', pair.audioUrl);
+      args.push('-i', normalizeHttpUrl(pair.audioUrl) || pair.audioUrl);
     }
   }
 
@@ -192,6 +221,10 @@ export function spawnManagedFfmpeg(
   if (activeProcesses.size >= config.maxFfmpegProcesses) {
     throw new Error(`FFmpeg concurrency limit reached (${config.maxFfmpegProcesses})`);
   }
+  const releaseSlot = tryAcquireChildProcess(config.maxChildProcesses);
+  if (!releaseSlot) {
+    throw new Error(`Limite global de processos filhos atingido (${config.maxChildProcesses})`);
+  }
   logger.debug('Spawning ffmpeg', { args: args.join(' ') });
   const child = spawn(config.ffmpegPath, args, {
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -233,6 +266,7 @@ export function spawnManagedFfmpeg(
 
   child.on('close', (code, signal) => {
     activeProcesses.delete(managed);
+    releaseSlot();
     if (forceKillTimer) {
       clearTimeout(forceKillTimer);
       forceKillTimer = null;
@@ -251,6 +285,7 @@ export function spawnManagedFfmpeg(
 
   child.on('error', (err) => {
     activeProcesses.delete(managed);
+    releaseSlot();
     logger.error('ffmpeg spawn error', { error: err.message });
   });
 
