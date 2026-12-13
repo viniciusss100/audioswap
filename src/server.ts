@@ -342,6 +342,11 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
       : [];
     const badKeywords = [...new Set([...config.badKeywords, ...parsedBadKeywords])];
 
+    const maxPairs =
+      typeof body.maxPairs === 'number' && Number.isFinite(body.maxPairs)
+        ? Math.max(1, Math.min(30, Math.round(body.maxPairs)))
+        : undefined;
+
     const token = encodeAddonConfig({
       upstreamManifestUrl: upstream || undefined,
       audioAddonManifestUrl: audioAddon || undefined,
@@ -350,6 +355,7 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
       defaultAudioMode: normalizeAudioMode(body.defaultAudioMode, config.defaultAudioMode),
       defaultFormat: normalizeOutputFormat(body.defaultFormat, config.defaultFormat),
       defaultAudioOffsetMs: normalizeOffsetMs(body.defaultAudioOffsetMs),
+      maxPairs,
     });
     res.json({ token });
   });
@@ -652,7 +658,7 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
         audioOffsetMs: decodedConfig?.defaultAudioOffsetMs || 0,
         audioKeywords: decodedConfig?.audioKeywords,
         badKeywords: effectiveBadKeywords,
-        maxPairs: config.maxDubPairs,
+        maxPairs: decodedConfig?.maxPairs ?? config.maxDubPairs,
         contentId: id,
       });
       logger.info('Upstream streams fetched', {

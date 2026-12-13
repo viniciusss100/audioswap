@@ -288,8 +288,25 @@ describe('Brazilian release groups', () => {
       audioKeywords: KEYWORDS,
     });
 
-    assert.equal(pairs.length, 3);
+    assert.equal(pairs.length, 4);
     assert.ok(pairs.some((pair) => pair.videoUrl === videos[3].url));
+  });
+
+  it('never picks an already-dubbed stream as the first video when a clean higher-quality stream exists', () => {
+    const dubbedVideo = stream('dub-v', 'Movie.2024.2160p.WEB-DL.DUBLADO.PT-BR.mkv', 22, 'Dublado ⏱️ 120m');
+    const clean1080 = stream('clean-1080', 'Movie.2024.1080p.WEB-DL.H.264-GRP.mkv', 8, '⏱️ 120m');
+    const clean4k = stream('clean-4k', 'Movie.2024.2160p.BluRay.REMUX.HEVC-FGT.mkv', 45, '⏱️ 120m');
+
+    const pairs = autoPairStreams([dubbedVideo, clean1080, clean4k], null, {
+      audioMode: 'replace',
+      format: 'fmp4',
+      audioOffsetMs: 0,
+      audioKeywords: KEYWORDS,
+    });
+
+    assert.ok(pairs.length >= 1);
+    assert.equal(pairs[0].videoUrl, clean4k.url);
+    assert.equal(pairs[0].audioUrl, dubbedVideo.url);
   });
 });
 

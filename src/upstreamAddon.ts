@@ -655,15 +655,27 @@ export function autoPairStreams(
   const secondary = secondaryAudioStreams ? filterByEpisode(secondaryAudioStreams) : null;
 
   const rankedPrimary = rankStreams(primary, keywords, 'video', badKeywords);
-  // BR groups should be the second source (audio), never the first (video),
-  // unless there is no non-BR video at all. Ad-injected releases are avoided
-  // when a clean alternative exists.
+  // Prefer clean, non-dubbed, non-BR streams as the video source so the
+  // primary track isn't already dubbed when an original high-quality stream exists.
+  const cleanNonDubbed = rankedPrimary.filter(
+    (item) => !item.score.isBrazilianGroup && !item.score.ptBrAudio && !item.score.hasAudioTag
+  );
+  const nonPtBrVideos = rankedPrimary.filter(
+    (item) => !item.score.isBrazilianGroup && !item.score.ptBrAudio
+  );
   const nonBrazilianVideos = rankedPrimary.filter((item) => !item.score.isBrazilianGroup);
-  const videoPoolBase = nonBrazilianVideos.length > 0 ? nonBrazilianVideos : rankedPrimary;
+  const videoPoolBase =
+    cleanNonDubbed.length > 0
+      ? cleanNonDubbed
+      : nonPtBrVideos.length > 0
+        ? nonPtBrVideos
+        : nonBrazilianVideos.length > 0
+          ? nonBrazilianVideos
+          : rankedPrimary;
   // Hard exclusion: a release flagged by BAD_KEYWORDS must not appear in the
   // results at all (it is the usual cause of a shifted/ad-injected audio).
   const videoPool = videoPoolBase.filter((item) => item.score.badKeywordHits === 0);
-  const videoCandidates = videoPool.slice(0, 3);
+  const videoCandidates = videoPool.slice(0, 5);
 
   // The audio add-on can also provide a lighter 1080p/720p video fallback.
   // This is useful when the primary add-on only returns slow 4K remux/cast links.
@@ -689,8 +701,7 @@ export function autoPairStreams(
         !videoCandidates.some((candidate) => candidate.stream.url === item.stream.url)
     );
     if (bestLower) {
-      if (videoCandidates.length >= 3) videoCandidates[2] = bestLower;
-      else videoCandidates.push(bestLower);
+      videoCandidates.push(bestLower);
     }
   }
 
@@ -747,7 +758,7 @@ export function autoPairStreams(
       combos.push({
         video,
         audio,
-        combined: video.score.videoScore + sync + brBonus + audio.score.audioScore * 0.5,
+        combined: video.score.videoScore + sync + brBonus + audio.score.audioScore * 0.25,
       });
     }
   }
@@ -777,12 +788,12 @@ export function autoPairStreams(
   const perAudio = new Map<string, number>();
   const used = new Set<string>();
 
-  // First pass: keep variety (at most 2 pairs sharing the same video or audio source).
+  // First pass: keep variety (at most 3 pairs sharing the same video or audio source).
   for (const combo of combos) {
     if (pairs.length >= maxPairs) break;
     const videoUrl = combo.video.stream.url!;
     const audioUrl = combo.audio.stream.url!;
-    if ((perVideo.get(videoUrl) || 0) >= 2 || (perAudio.get(audioUrl) || 0) >= 2) continue;
+    if ((perVideo.get(videoUrl) || 0) >= 3 || (perAudio.get(audioUrl) || 0) >= 3) continue;
     perVideo.set(videoUrl, (perVideo.get(videoUrl) || 0) + 1);
     perAudio.set(audioUrl, (perAudio.get(audioUrl) || 0) + 1);
     used.add(`${videoUrl}|${audioUrl}`);

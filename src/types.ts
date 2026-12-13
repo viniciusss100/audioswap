@@ -24,6 +24,7 @@ export interface AddonUserConfig {
   defaultAudioMode?: AudioMode;
   defaultFormat?: OutputFormat;
   defaultAudioOffsetMs?: number;
+  maxPairs?: number;
   pairs?: StreamPairConfig[];
 }
 

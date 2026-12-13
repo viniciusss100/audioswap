@@ -228,6 +228,11 @@ export function decodeAddonConfig(
         .slice(0, 40)
     : undefined;
 
+  const maxPairs =
+    typeof raw.maxPairs === 'number' && Number.isFinite(raw.maxPairs)
+      ? Math.max(1, Math.min(30, Math.round(raw.maxPairs)))
+      : undefined;
+
   return {
     upstreamManifestUrl,
     audioAddonManifestUrl,
@@ -236,6 +241,7 @@ export function decodeAddonConfig(
     defaultAudioMode: normalizeAudioMode(raw.defaultAudioMode, defaults.audioMode),
     defaultFormat: normalizeOutputFormat(raw.defaultFormat, defaults.format),
     defaultAudioOffsetMs: normalizeOffsetMs(raw.defaultAudioOffsetMs),
+    maxPairs,
     pairs,
   };
 }

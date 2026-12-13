@@ -178,6 +178,10 @@ export function renderConfigureHtml(config: AppConfig, existingConfigToken?: str
           <label for="audioOffsetMs">Sync Offset (ms)</label>
           <input id="audioOffsetMs" type="number" value="0" step="50" min="-60000" max="60000" />
         </div>
+        <div>
+          <label for="maxPairs">Máximo de Opções (Pares)</label>
+          <input id="maxPairs" type="number" value="${config.maxDubPairs}" step="1" min="1" max="30" />
+        </div>
       </div>
 
       <div class="actions">
@@ -306,6 +310,7 @@ export function renderConfigureHtml(config: AppConfig, existingConfigToken?: str
         defaultAudioMode: document.getElementById('audioMode').value,
         defaultFormat: document.getElementById('format').value,
         defaultAudioOffsetMs: Number(document.getElementById('audioOffsetMs').value || 0),
+        maxPairs: Number(document.getElementById('maxPairs').value || ${config.maxDubPairs}),
       };
 
       try {
@@ -568,6 +573,7 @@ export function renderConfigureHtml(config: AppConfig, existingConfigToken?: str
         if (parsed.defaultAudioMode) document.getElementById('audioMode').value = parsed.defaultAudioMode;
         if (parsed.defaultFormat) document.getElementById('format').value = parsed.defaultFormat;
         if (parsed.defaultAudioOffsetMs !== undefined) document.getElementById('audioOffsetMs').value = parsed.defaultAudioOffsetMs;
+        if (parsed.maxPairs !== undefined) document.getElementById('maxPairs').value = parsed.maxPairs;
       } catch (_) {}
     }
 
