@@ -28,6 +28,15 @@ function unpackSigned<T>(token: string): T | null {
   return decodeBase64Url<T>(payload);
 }
 
+/**
+ * Shape check for signed tokens (`<base64url>.<base64url>`) before reflecting
+ * one into HTML. Anything outside this charset is not a token we issued and
+ * must never reach the page (reflected XSS via /:config/configure).
+ */
+export function isValidSignedTokenFormat(token: string): boolean {
+  return token.length <= 16384 && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token);
+}
+
 export function isValidHttpUrl(raw: string): boolean {
   try {
     const parsed = new URL(raw);
