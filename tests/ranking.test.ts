@@ -308,6 +308,118 @@ describe('Brazilian release groups', () => {
     assert.equal(pairs[0].videoUrl, clean4k.url);
     assert.equal(pairs[0].audioUrl, dubbedVideo.url);
   });
+
+  it('screenshot scenario: non-BR dubbed 1080p is audio donor, clean 4K DV HDR is the video', () => {
+    const dubbed = stream(
+      'dub-baixarrapido',
+      'BAIXARAPIDO.COM-.WEB-DL.1080P.SEM-COMPACTACAO.MKV.5.1.-DUBLADO-DUAL.2026.1080p.FULL.HD.WEB-DL.DUAL.5.1.mkv',
+      6.59,
+      'Dublado ⏱️ 120m'
+    );
+    const dubbedVariant = stream(
+      'dub-variant',
+      'Resident.Evil.2026.1080p.FULL.HD.WEB-DL.DUAL.5.1.mkv',
+      6.59,
+      'Dublado ⏱️ 120m'
+    );
+    const clean4k = stream(
+      'clean-4k-dv',
+      'Resident.Evil.2026.2160p.WEB-DL.DV.HDR.HEVC.mkv',
+      16.31,
+      '⏱️ 120m'
+    );
+
+    const pairs = autoPairStreams([dubbed, dubbedVariant, clean4k], null, {
+      audioMode: 'replace',
+      format: 'fmp4',
+      audioOffsetMs: 0,
+      audioKeywords: KEYWORDS,
+    });
+
+    assert.ok(pairs.length >= 1);
+    // Desired pairing first: HQ clean video + dubbed audio donor.
+    assert.equal(pairs[0].videoUrl, clean4k.url);
+    assert.ok(pairs[0].audioUrl === dubbed.url || pairs[0].audioUrl === dubbedVariant.url);
+    // No dubbed-video pair ahead of (or anywhere alongside) the clean pairs.
+    assert.ok(pairs.every((pair) => pair.videoUrl === clean4k.url));
+  });
+
+  it('1080p dubbed never beats a 1080p clean video', () => {
+    const dubbed = stream('dub-1080', 'Movie.2026.1080p.WEB-DL.DUBLADO-DUAL.5.1.mkv', 6.59, 'Dublado ⏱️ 120m');
+    const clean = stream('clean-1080b', 'Movie.2026.1080p.WEB-DL.H.264-GRP.mkv', 8, '⏱️ 120m');
+
+    const pairs = autoPairStreams([dubbed, clean], null, {
+      audioMode: 'replace',
+      format: 'fmp4',
+      audioOffsetMs: 0,
+      audioKeywords: KEYWORDS,
+    });
+
+    assert.ok(pairs.length >= 1);
+    assert.equal(pairs[0].videoUrl, clean.url);
+    assert.equal(pairs[0].audioUrl, dubbed.url);
+    assert.ok(pairs.every((pair) => pair.videoUrl === clean.url));
+  });
+
+  it('quality threshold: 2160p dual yields to 1080p clean but wins over 720p/360p clean', () => {
+    const dual2160 = stream('dual-2160', 'Movie.2026.2160p.WEB-DL.DUAL.PT-BR.mkv', 22, 'Dublado ⏱️ 120m');
+    const clean1080 = stream('clean-1080c', 'Movie.2026.1080p.WEB-DL.H.264-GRP.mkv', 8, '⏱️ 120m');
+    const clean720 = stream('clean-720', 'Movie.2026.720p.WEB-DL.H.264-GRP.mkv', 3, '⏱️ 120m');
+    const clean360 = stream('clean-360', 'Movie.2026.360p.WEB-DL.H.264-GRP.mkv', 1, '⏱️ 120m');
+    const options = {
+      audioMode: 'replace' as const,
+      format: 'fmp4' as const,
+      audioOffsetMs: 0,
+      audioKeywords: KEYWORDS,
+    };
+
+    assert.equal(autoPairStreams([dual2160, clean1080], null, options)[0].videoUrl, clean1080.url);
+    assert.equal(autoPairStreams([dual2160, clean720], null, options)[0].videoUrl, dual2160.url);
+    assert.equal(autoPairStreams([dual2160, clean360], null, options)[0].videoUrl, dual2160.url);
+  });
+
+  it('fallback: with only dubbed releases, the same-release pair is still offered', () => {
+    const dubbed = stream('only-dub', 'Movie.2026.1080p.WEB-DL.DUBLADO-DUAL.5.1.mkv', 6.59, 'Dublado ⏱️ 120m');
+    const dubbed720 = stream('only-dub-720', 'Movie.2026.720p.WEB-DL.DUBLADO.mkv', 2, 'Dublado ⏱️ 120m');
+
+    const pairs = autoPairStreams([dubbed, dubbed720], null, {
+      audioMode: 'replace',
+      format: 'fmp4',
+      audioOffsetMs: 0,
+      audioKeywords: KEYWORDS,
+    });
+
+    assert.ok(pairs.length >= 1);
+    assert.equal(pairs[0].videoUrl, dubbed.url);
+  });
+
+  it('lighter fallback option prefers clean video over a dubbed secondary stream', () => {
+    const clean4k = stream('p-clean-4k', 'Movie.2026.2160p.WEB-DL.HEVC-AAA.mkv', 20, '⏱️ 120m');
+    const secondaryDubbed1080 = stream(
+      'sec-dub-1080',
+      'Movie.2026.1080p.WEB-DL.DUBLADO-DUAL.5.1.mkv',
+      6.59,
+      'Dublado ⏱️ 120m'
+    );
+    const secondaryClean720 = stream(
+      'sec-clean-720',
+      'Movie.2026.720p.WEB-DL.H.264-BBB.mkv',
+      3,
+      '⏱️ 120m'
+    );
+
+    const pairs = autoPairStreams([clean4k], [secondaryDubbed1080, secondaryClean720], {
+      audioMode: 'replace',
+      format: 'fmp4',
+      audioOffsetMs: 0,
+      audioKeywords: KEYWORDS,
+    });
+
+    assert.ok(pairs.length >= 1);
+    assert.equal(pairs[0].videoUrl, clean4k.url);
+    assert.ok(pairs.some((pair) => pair.videoUrl === secondaryClean720.url));
+    assert.ok(pairs.every((pair) => pair.videoUrl !== secondaryDubbed1080.url));
+  });
 });
 
 describe('sync affinity', () => {

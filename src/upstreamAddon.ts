@@ -556,6 +556,12 @@ export interface StreamScore {
   badKeywordHits: number;
   /** Validated PT-BR evidence: add-on language metadata, keywords or BR group. */
   ptBrAudio: boolean;
+  /**
+   * Already-dubbed release (PT-BR/PT-PT evidence or Brazilian group): it is
+   * an audio donor, not a video source, whenever a clean original-language
+   * candidate of reasonable quality exists.
+   */
+  dubbedRelease: boolean;
   /** Higher is better for the video role. */
   videoScore: number;
   /** Higher is better for the audio role: dub tag + small/1080p file + BR group. */
@@ -622,6 +628,12 @@ export function scoreUpstreamStream(
     !contraryEvidence &&
     (declared.ptBr || brazilianAudio || isBrazilianGroup ||
       (declared.pt && hasAudioTag && keywordHits > 0));
+  // Dubbed/dual release regardless of group: "DUBLADO-DUAL" from a non-BR
+  // site is still an audio donor. A bare "dual" (two tracks, language
+  // unknown) or a negated dub ("SEM.DUBLADO") does not count.
+  const dubbedRelease =
+    !NEGATED_DUB_RE.test(text) &&
+    (isBrazilianGroup || brazilianAudio || portugalAudio || declared.pt);
 
   const sizeBonus = sizeGb > 0 ? Math.min(12, Math.log10(Math.max(sizeGb, 0.1)) * 3) : 0;
   // Ad-injected / mangled releases lose most of their score and are skipped
@@ -655,6 +667,7 @@ export function scoreUpstreamStream(
     isBrazilianGroup,
     badKeywordHits,
     ptBrAudio,
+    dubbedRelease,
     videoScore,
     audioScore,
   };
@@ -738,8 +751,10 @@ export function matchesRequestedEpisode(stream: UpstreamStremioStream, contentId
 
 /**
  * Automatically pairs video and audio streams fetched from one or two Stremio add-ons.
- * - Brazilian release groups are audio-only: they are removed from the video pool
- *   whenever a non-Brazilian video exists, and boosted for the audio role.
+ * - Dubbed/dual releases (any group) are audio donors: they are removed from
+ *   the video pool whenever a clean original-language candidate of reasonable
+ *   quality exists (≥720p, at most two resolution tiers below), so the video
+ *   comes from the HQ original release and only the audio from the dub.
  * - Video candidates are ranked by resolution/source quality.
  * - Audio candidates are ranked by sync, dub tag, Brazilian group and size.
  * - Combination order is scored, with a cap of 2 pairs per source to keep variety.
@@ -772,50 +787,64 @@ export function autoPairStreams(
   const secondary = secondaryAudioStreams ? filterByEpisode(secondaryAudioStreams) : null;
 
   const rankedPrimary = rankStreams(primary, keywords, 'video', badKeywords);
-  // Clean (non-dubbed, non-BR) video is a bonus, not a hard pool exclusion:
-  // it breaks ties toward an original track but must not replace a 2160p
-  // dual release with a 360p clean one (resolution gap outweighs the bonus).
+  const rankedSecondary = secondary
+    ? rankStreams(secondary, keywords, 'video', badKeywords)
+    : [];
+  // Clean (original-language) video bonus: breaks ties toward an original
+  // track among clean candidates. Dubbed releases are handled by the pool
+  // exclusion below, not by this bonus alone.
   const cleanVideoBonus = (item: RankedStream): number =>
-    !item.score.isBrazilianGroup && !item.score.ptBrAudio && !item.score.hasAudioTag
+    !item.score.dubbedRelease && !item.score.hasAudioTag
       ? 120
-      : !item.score.isBrazilianGroup && !item.score.ptBrAudio
+      : !item.score.dubbedRelease
         ? 40
         : 0;
   // Hard exclusion: a release flagged by BAD_KEYWORDS must not appear in the
   // results at all (it is the usual cause of a shifted/ad-injected audio).
   const nonBad = rankedPrimary.filter((item) => item.score.badKeywordHits === 0);
-  // BR-group releases stay audio-only unless their quality beats the best
-  // non-BR video by more than the clean bonus (2160p BR dual vs 360p clean).
-  const bestNonBr = Math.max(
-    0,
-    ...nonBad
-      .filter((item) => !item.score.isBrazilianGroup)
-      .map((item) => item.score.videoScore + cleanVideoBonus(item))
+  const secondaryNonBad = rankedSecondary.filter(
+    (item) => item.score.badKeywordHits === 0
   );
-  const videoPool = nonBad
-    .filter(
-      (item) =>
-        !item.score.isBrazilianGroup || bestNonBr === 0 || item.score.videoScore > bestNonBr
-    )
-    .sort(
-      (a, b) =>
-        b.score.videoScore + cleanVideoBonus(b) - (a.score.videoScore + cleanVideoBonus(a))
-    );
+  // Purpose of the add-on: HQ original-language video + PT-BR audio from a
+  // dubbed donor. A dubbed/dual release (any group, not only Brazilian) is
+  // therefore audio-only whenever a clean candidate of reasonable quality
+  // exists: at least 720p and at most two resolution tiers below the dubbed
+  // release. So 1080p dubbed never beats a 1080p/4K clean, and a 2160p dual
+  // yields to a 1080p clean; but a 2160p dual still wins over a 360p/720p
+  // clean, and with no clean candidate at all the dubbed release remains
+  // the video source (same-release fallback).
+  const bestCleanRank = Math.max(
+    0,
+    ...[...nonBad, ...secondaryNonBad]
+      .filter((item) => !item.score.dubbedRelease)
+      .map((item) => item.score.resolutionRank)
+  );
+  const dubbedDisplacedByClean = (item: RankedStream): boolean =>
+    item.score.dubbedRelease &&
+    bestCleanRank >= 2 &&
+    bestCleanRank >= item.score.resolutionRank - 2;
+  const byVideoScore = (a: RankedStream, b: RankedStream): number =>
+    b.score.videoScore + cleanVideoBonus(b) - (a.score.videoScore + cleanVideoBonus(a));
+  let videoPool = nonBad.filter((item) => !dubbedDisplacedByClean(item)).sort(byVideoScore);
+  // Never end up with no video at all (e.g. the only clean candidate came
+  // from the secondary add-on above the lighter-fallback range).
+  if (videoPool.length === 0) videoPool = [...nonBad].sort(byVideoScore);
   const videoCandidates = videoPool.slice(0, 5);
 
   // The audio add-on can also provide a lighter 1080p/720p video fallback.
-  // This is useful when the primary add-on only returns slow 4K remux/cast links.
-  const secondaryVideoPool = secondary
-    ? rankStreams(secondary, keywords, 'video', badKeywords).filter(
-        (item) => !item.score.isBrazilianGroup && item.score.badKeywordHits === 0
-      )
-    : [];
+  // This is useful when the primary add-on only returns slow 4K remux/cast
+  // links. The same dubbed-displacement rule applies, and the merged pool is
+  // re-sorted so the lighter option prefers clean video over dubbed.
+  const secondaryVideoPool = secondaryNonBad.filter(
+    (item) => !dubbedDisplacedByClean(item)
+  );
   const fallbackVideoPool = [...videoPool];
   for (const item of secondaryVideoPool) {
     if (!fallbackVideoPool.some((candidate) => candidate.stream.url === item.stream.url)) {
       fallbackVideoPool.push(item);
     }
   }
+  fallbackVideoPool.sort(byVideoScore);
 
   // Always offer a lighter 1080p/720p video option when the top candidates are 4K.
   // It is a fallback for connections that cannot sustain a 4K bitrate.
