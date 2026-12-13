@@ -7,6 +7,7 @@ import {
   decodeStreamPairToken,
   encodeAddonConfig,
   isPrivateHostname,
+  isValidSignedTokenFormat,
   isValidHttpUrl,
   normalizeAudioMode,
   normalizeOffsetMs,
@@ -283,7 +284,19 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
 
   // Configuration Web UI
   app.get(['/configure', '/:config/configure'], (req: Request, res: Response) => {
-    const token = typeof req.params.config === 'string' ? req.params.config : undefined;
+    const rawToken = typeof req.params.config === 'string' ? req.params.config : undefined;
+    // Only reflect values shaped like a signed token we issued (XSS guard);
+    // anything else renders the plain configure page.
+    const token = rawToken && isValidSignedTokenFormat(rawToken) ? rawToken : undefined;
+    res.set({
+      // The page is a single inline script/style with same-origin API calls.
+      'Content-Security-Policy':
+        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
+        "connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; " +
+        "frame-ancestors 'none'",
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+    });
     res.type('html').send(renderConfigureHtml(config, token));
   });
 

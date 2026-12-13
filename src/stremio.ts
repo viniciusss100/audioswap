@@ -1,7 +1,24 @@
 import type { AppConfig } from './config.js';
-import { encodeStreamPairToken } from './encoding.js';
+import { encodeStreamPairToken, isValidSignedTokenFormat } from './encoding.js';
 import { displayFilename, displaySize } from './format.js';
 import type { StreamPairConfig, StremioManifest, StremioStream } from './types.js';
+
+/**
+ * JSON safe to embed inside an inline <script>: JSON.stringify alone does not
+ * escape `</script>`, so a reflected value could break out of the element.
+ */
+function embedJson(value: unknown): string {
+  return JSON.stringify(value).replace(
+    /[<>&\u2028\u2029]/g,
+    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`
+  );
+}
+
+function escapeHtmlAttr(value: string): string {
+  return value.replace(/[&<>"]/g, (c) =>
+    c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : '&quot;'
+  );
+}
 
 export function buildManifest(): StremioManifest {
   return {
@@ -83,6 +100,9 @@ export function buildStreamsForPairs(
 
 export function renderConfigureHtml(config: AppConfig, existingConfigToken?: string): string {
   const baseUrl = config.publicUrl;
+  // Never reflect a value that is not shaped like a token we issued.
+  const safeExistingToken =
+    existingConfigToken && isValidSignedTokenFormat(existingConfigToken) ? existingConfigToken : '';
   return `<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
@@ -139,6 +159,7 @@ export function renderConfigureHtml(config: AppConfig, existingConfigToken?: str
       <p class="hint">
         Defina <code>ADMIN_TOKEN</code> no <code>.env</code> e cole aqui. Necessário para
         testar/buscar/salvar pares e gerar a URL assinada. Sem ele, as APIs só funcionam via localhost.
+        O token fica guardado só nesta aba do navegador.
       </p>
       <label for="upstreamManifestUrl">URL do Add-on de Origem (manifest.json)</label>
       <input id="upstreamManifestUrl" type="url" />
@@ -160,7 +181,7 @@ export function renderConfigureHtml(config: AppConfig, existingConfigToken?: str
       <input id="audioKeywords" type="text" value="dublado, pt-br, ptbr, portugues, brazilian" />
 
       <label for="badKeywords">Palavras-chave ruins (uploaders com propaganda/adicional no início)</label>
-      <input id="badKeywords" type="text" value="${config.badKeywords.join(', ')}" />
+      <input id="badKeywords" type="text" value="${escapeHtmlAttr(config.badKeywords.join(', '))}" />
 
       <!-- The Stremio list is HLS-only now (fMP4 cannot seek); kept hidden for /remux. -->
       <input id="format" type="hidden" value="fmp4" />
@@ -253,9 +274,9 @@ export function renderConfigureHtml(config: AppConfig, existingConfigToken?: str
   </div>
 
   <script>
-    const BASE_URL = ${JSON.stringify(baseUrl)};
-    const BAD_KEYWORDS_DEFAULT = ${JSON.stringify(config.badKeywords)};
-    const EXISTING_TOKEN = ${JSON.stringify(existingConfigToken || '')};
+    const BASE_URL = ${embedJson(baseUrl)};
+    const BAD_KEYWORDS_DEFAULT = ${embedJson(config.badKeywords)};
+    const EXISTING_TOKEN = ${embedJson(safeExistingToken)};
     let fetchedStreams = [];
 
     function adminHeaders(extra) {
@@ -577,7 +598,10 @@ export function renderConfigureHtml(config: AppConfig, existingConfigToken?: str
       } catch (_) {}
     }
 
-    const savedAdminToken = localStorage.getItem('audioswapAdminToken');
+    // Admin token lives only for this tab (sessionStorage), never persisted
+    // across browser sessions; also drop any legacy localStorage copy.
+    try { localStorage.removeItem('audioswapAdminToken'); } catch (_) {}
+    const savedAdminToken = sessionStorage.getItem('audioswapAdminToken');
     if (savedAdminToken) document.getElementById('adminToken').value = savedAdminToken;
     updateAdminDependentButtons();
     document.getElementById('adminToken').addEventListener('input', () => {
@@ -585,8 +609,8 @@ export function renderConfigureHtml(config: AppConfig, existingConfigToken?: str
     });
     document.getElementById('adminToken').addEventListener('change', (event) => {
       const value = event.target.value.trim();
-      if (value) localStorage.setItem('audioswapAdminToken', value);
-      else localStorage.removeItem('audioswapAdminToken');
+      if (value) sessionStorage.setItem('audioswapAdminToken', value);
+      else sessionStorage.removeItem('audioswapAdminToken');
       updateAdminDependentButtons();
       loadSavedPairs();
     });
