@@ -23,7 +23,7 @@ function escapeHtmlAttr(value: string): string {
 export function buildManifest(): StremioManifest {
   return {
     id: 'community.audioswap.remux',
-    version: '1.6.0',
+    version: '1.7.0',
     name: 'audioswap',
     description:
       'Substitui ou injeta faixa de áudio combinando streams de um add-on Stremio sob demanda via HTTP Range requests e FFmpeg.',
