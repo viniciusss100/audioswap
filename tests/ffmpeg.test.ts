@@ -77,4 +77,25 @@ describe('buildFfmpegArgs', () => {
     assert.equal(args[ssIndices[1] + 1], '118.021');
     assert.equal(args[args.indexOf('-output_ts_offset') + 1], '120.000');
   });
+  it('re-applies the dubbed track relative start only for local extracted audio', () => {
+    const pair = {
+      videoUrl: 'https://example.com/movie.mkv',
+      audioUrl: 'https://example.com/dub.mkv',
+      audioMode: 'replace' as const,
+      format: 'fmp4' as const,
+      audioOffsetMs: 0,
+    };
+    const local = buildFfmpegArgs({
+      pair,
+      config,
+      localAudioPath: '/tmp/extracted.mka',
+      localAudioStartOffsetSeconds: 1.5,
+    });
+    assert.equal(local[local.indexOf('-itsoffset') + 1], '1.500');
+
+    // Remote input preserves the relative offset already; applying it again
+    // would delay the audio.
+    const remote = buildFfmpegArgs({ pair, config, localAudioStartOffsetSeconds: 1.5 });
+    assert.equal(remote.includes('-itsoffset'), false);
+  });
 });
