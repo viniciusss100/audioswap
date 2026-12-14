@@ -1,6 +1,6 @@
 import type { Request, Response } from 'express';
 import { getLocalAudioPath } from './audioExtractor.js';
-import { selectAudioTrackIndex } from './audioTrack.js';
+import { selectAudioTrackInfo } from './audioTrack.js';
 import type { AppConfig } from './config.js';
 import { findVideoKeyframeAtOrBefore } from './keyframes.js';
 import {
@@ -62,6 +62,7 @@ class RemuxSession {
     logger: Logger,
     audioStreamIndex: number | undefined,
     localAudioPath: string | undefined,
+    localAudioStartOffsetSeconds: number | undefined,
     private readonly onDestroy: (key: string) => void
   ) {
     this.key = key;
@@ -76,6 +77,7 @@ class RemuxSession {
       seekSeconds,
       audioStreamIndex,
       localAudioPath,
+      localAudioStartOffsetSeconds,
     });
     this.managed = spawnManagedFfmpeg(args, config, this.logger);
 
@@ -436,10 +438,10 @@ export class RemuxSessionManager {
       // keyframe, so seek the audio there too instead of the nominal offset.
       // Run it alongside the audio probe/extraction to avoid extra latency.
       const originalAudio = pair.audioMode === 'original';
-      const [audioStreamIndex, localAudioPath, keyframe] = await Promise.all([
+      const [audioTrack, localAudioPath, keyframe] = await Promise.all([
         originalAudio
           ? Promise.resolve(undefined)
-          : selectAudioTrackIndex(pair.audioUrl, this.config, this.logger, pair.audioHeaders),
+          : selectAudioTrackInfo(pair.audioUrl, this.config, this.logger, pair.audioHeaders),
         originalAudio
           ? Promise.resolve(undefined)
           : getLocalAudioPath(pair, this.config, this.logger),
@@ -468,8 +470,9 @@ export class RemuxSessionManager {
         seekSeconds,
         this.config,
         this.logger,
-        audioStreamIndex,
+        audioTrack?.index,
         localAudioPath,
+        audioTrack?.relativeStartSeconds,
         (key) => {
           if (this.sessions.get(key) === session) {
             this.sessions.delete(key);

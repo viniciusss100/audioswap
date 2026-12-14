@@ -21,6 +21,15 @@ export interface BuildFfmpegArgsOptions {
   audioStreamIndex?: number;
   /** Local extracted audio file. When present, it replaces the remote audio input. */
   localAudioPath?: string;
+  /**
+   * Start offset of the dubbed track relative to its file timeline. Only
+   * applied with localAudioPath: extraction makes the local file's format
+   * start equal the track start, so ffmpeg subtracts the offset and the
+   * audio plays early by this amount unless it is re-applied via -itsoffset.
+   * The remote input already preserves the relative offset, so it must not
+   * be applied there.
+   */
+  localAudioStartOffsetSeconds?: number;
 }
 
 const FFMPEG_FORMAT_WHITELIST =
@@ -109,7 +118,7 @@ export function buildFfprobeNetworkArgs(
  * directly to the target timestamp without downloading the entire file.
  */
 export function buildFfmpegArgs(options: BuildFfmpegArgsOptions): string[] {
-  const { pair, config, startSeconds, seekSeconds, durationSeconds, outputFormatOverride, hlsTimestampOffset, audioStreamIndex, localAudioPath } = options;
+  const { pair, config, startSeconds, seekSeconds, durationSeconds, outputFormatOverride, hlsTimestampOffset, audioStreamIndex, localAudioPath, localAudioStartOffsetSeconds } = options;
   const format = outputFormatOverride || pair.format;
   const seekTarget = typeof seekSeconds === 'number' ? seekSeconds : startSeconds;
   const audioMap = localAudioPath
@@ -136,8 +145,10 @@ export function buildFfmpegArgs(options: BuildFfmpegArgsOptions): string[] {
       if (seekTarget && seekTarget > 0) {
         args.push('-ss', seekTarget.toFixed(3));
       }
-      if (pair.audioOffsetMs !== 0) {
-        args.push('-itsoffset', (pair.audioOffsetMs / 1000).toFixed(3));
+      const localOffsetSeconds =
+        pair.audioOffsetMs / 1000 + (localAudioStartOffsetSeconds || 0);
+      if (localOffsetSeconds !== 0) {
+        args.push('-itsoffset', localOffsetSeconds.toFixed(3));
       }
       args.push('-i', localAudioPath);
     } else {

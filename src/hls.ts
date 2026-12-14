@@ -1,6 +1,6 @@
 import type { Request, Response } from 'express';
 import { getLocalAudioPath } from './audioExtractor.js';
-import { selectAudioTrackIndex } from './audioTrack.js';
+import { selectAudioTrackInfo } from './audioTrack.js';
 import type { AppConfig } from './config.js';
 import { buildFfmpegArgs, spawnManagedFfmpeg } from './ffmpeg.js';
 import { findVideoKeyframeAtOrBefore } from './keyframes.js';
@@ -99,10 +99,10 @@ export async function handleHlsSegment(
   // Run the keyframe lookup together with the audio probe/extraction so a slow
   // index read does not delay the segment on top of them.
   const originalAudio = pair.audioMode === 'original';
-  const [audioStreamIndex, localAudioPath, keyframe] = await Promise.all([
+  const [audioTrack, localAudioPath, keyframe] = await Promise.all([
     originalAudio
       ? Promise.resolve(undefined)
-      : selectAudioTrackIndex(pair.audioUrl, config, logger, pair.audioHeaders),
+      : selectAudioTrackInfo(pair.audioUrl, config, logger, pair.audioHeaders),
     originalAudio ? Promise.resolve(undefined) : getLocalAudioPath(pair, config, logger),
     startSeconds > 0
       ? findVideoKeyframeAtOrBefore(
@@ -131,11 +131,18 @@ export async function handleHlsSegment(
     config,
     startSeconds,
     seekSeconds,
-    durationSeconds: segDur,
+    // Cover the full nominal segment [startSeconds, startSeconds+segDur):
+    // seeking to the keyframe before the boundary with only segDur of output
+    // ended the segment early and the next segment started after a gap, so
+    // seconds of content were missing at every boundary. Timestamps stay
+    // truthful (offset = actual seek point); the pre-roll overlap with the
+    // previous segment is trimmed by the player via PTS.
+    durationSeconds: segDur + Math.max(0, startSeconds - seekSeconds),
     outputFormatOverride: 'ts',
-    hlsTimestampOffset: startSeconds,
-    audioStreamIndex,
+    hlsTimestampOffset: seekSeconds,
+    audioStreamIndex: audioTrack?.index,
     localAudioPath,
+    localAudioStartOffsetSeconds: audioTrack?.relativeStartSeconds,
   });
 
   const managed = spawnManagedFfmpeg(args, config, logger.child({ hlsSegment: segmentIndex }));
