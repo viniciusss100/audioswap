@@ -46,6 +46,9 @@ export async function handleHlsPlaylist(
     '#EXT-X-PLAYLIST-TYPE:VOD',
   ];
 
+  // EXTINF is nominal: actual segments run keyframe-to-keyframe around the
+  // nominal boundaries (see resolveSegmentWindow), so durations vary by up
+  // to one GOP while content stays contiguous and non-overlapping.
   for (let i = 0; i < count; i += 1) {
     const remaining = duration - i * segDur;
     const thisDur = Math.min(segDur, Math.max(0.5, remaining));
@@ -67,6 +70,60 @@ export async function handleHlsPlaylist(
     'Content-Type': 'application/vnd.apple.mpegurl',
     'Cache-Control': 'no-store',
   }).send(lines.join('\n') + '\n');
+}
+
+export interface SegmentWindow {
+  seekSeconds: number;
+  durationSeconds: number;
+}
+
+/**
+ * Resolves the content window of one HLS segment.
+ *
+ * Stream-copied video can only start at a keyframe, so a segment nominally
+ * covering [start, start+segDur) actually starts at the keyframe at/before
+ * `start`. Ending it at the nominal end (the previous behavior) made
+ * consecutive segments overlap by the keyframe pre-roll: players that append
+ * segments by playlist timeline replayed that overlap at every boundary
+ * (EXTINF declared segDur while the segment carried segDur+pre-roll), and
+ * players honoring PTS received non-monotonic timestamps.
+ *
+ * Instead, the segment ends where the next segment begins — the keyframe
+ * at/before the next nominal boundary — so segments partition the timeline
+ * with no overlap and no gap, at the cost of actual durations varying around
+ * segDur by up to one GOP (EXTINF stays nominal; probing every boundary at
+ * playlist time would mean hundreds of index reads for a feature film).
+ *
+ * Fallbacks keep the old nominal-end window when the next keyframe is
+ * unknown or not after this segment's start (GOP longer than segDur cannot
+ * be partitioned into this many non-empty keyframe-aligned segments).
+ */
+export function resolveSegmentWindow(
+  startSeconds: number,
+  segDur: number,
+  keyframe: number,
+  nextKeyframe: number,
+  totalDurationSeconds?: number
+): SegmentWindow {
+  let seekSeconds = startSeconds;
+  if (startSeconds > 0 && keyframe >= 0 && startSeconds - keyframe <= segDur) {
+    seekSeconds = keyframe;
+  }
+  let endSeconds = startSeconds + segDur;
+  if (nextKeyframe > seekSeconds && nextKeyframe <= startSeconds + 2 * segDur) {
+    endSeconds = nextKeyframe;
+  }
+  if (
+    totalDurationSeconds !== undefined &&
+    totalDurationSeconds > seekSeconds &&
+    endSeconds > totalDurationSeconds
+  ) {
+    endSeconds = totalDurationSeconds;
+  }
+  return {
+    seekSeconds,
+    durationSeconds: Math.max(0.1, endSeconds - seekSeconds),
+  };
 }
 
 /**
@@ -104,7 +161,14 @@ export async function handleHlsSegment(
   // Run the keyframe lookup together with the audio probe/extraction so a slow
   // index read does not delay the segment on top of them.
   const originalAudio = pair.audioMode === 'original';
-  const [audioTrack, localAudioPath, keyframe, autoSyncOffsetSeconds] = await Promise.all([
+  const [
+    audioTrack,
+    localAudioPath,
+    keyframe,
+    nextKeyframe,
+    autoSyncOffsetSeconds,
+    totalDurationSeconds,
+  ] = await Promise.all([
     originalAudio
       ? Promise.resolve(undefined)
       : selectAudioTrackInfo(pair.audioUrl, config, logger, pair.audioHeaders),
@@ -118,34 +182,49 @@ export async function handleHlsSegment(
           pair.videoHeaders
         )
       : Promise.resolve(startSeconds),
+    // Where the next segment starts; cached, so it is reused as that
+    // segment's own keyframe lookup.
+    findVideoKeyframeAtOrBefore(
+      pair.videoUrl,
+      startSeconds + segDur,
+      config,
+      logger,
+      pair.videoHeaders
+    ),
     originalAudio
       ? Promise.resolve(0)
       : resolveAutoSyncOffsetSeconds(pair, config, logger),
+    // Cached from the playlist probe; caps the last segment so donor audio
+    // does not run past the end of the video.
+    probeMediaUrl(pair.videoUrl, config, logger, pair.videoHeaders)
+      .then((probe) => (probe.durationSeconds > 0 ? probe.durationSeconds : undefined))
+      .catch(() => undefined),
   ]);
 
-  let seekSeconds = startSeconds;
-  if (startSeconds > 0 && keyframe >= 0 && startSeconds - keyframe <= segDur) {
-    seekSeconds = keyframe;
-  } else if (startSeconds > 0) {
+  if (startSeconds > 0 && !(keyframe >= 0 && startSeconds - keyframe <= segDur)) {
     logger.debug('Ignoring distant keyframe for HLS segment', {
       segment: segmentIndex,
       startSeconds,
       keyframe,
     });
   }
+  const { seekSeconds, durationSeconds } = resolveSegmentWindow(
+    startSeconds,
+    segDur,
+    keyframe,
+    nextKeyframe,
+    totalDurationSeconds
+  );
 
   const args = buildFfmpegArgs({
     pair,
     config,
     startSeconds,
     seekSeconds,
-    // Cover the full nominal segment [startSeconds, startSeconds+segDur):
-    // seeking to the keyframe before the boundary with only segDur of output
-    // ended the segment early and the next segment started after a gap, so
-    // seconds of content were missing at every boundary. Timestamps stay
-    // truthful (offset = actual seek point); the pre-roll overlap with the
-    // previous segment is trimmed by the player via PTS.
-    durationSeconds: segDur + Math.max(0, startSeconds - seekSeconds),
+    // Keyframe-to-keyframe window: no overlap with the previous segment and
+    // no gap before the next one (see resolveSegmentWindow). Timestamps stay
+    // truthful (offset = actual seek point).
+    durationSeconds,
     outputFormatOverride: 'ts',
     hlsTimestampOffset: seekSeconds,
     audioStreamIndex: audioTrack?.index,
