@@ -195,13 +195,16 @@ docker run -d \
   ghcr.io/viniciusss100/audioswap:latest
 ```
 
+Para mudar a porta no Compose, defina `AUDIOSWAP_PORT` no `.env` (ex.: `AUDIOSWAP_PORT=7004`): ela dirige os dois lados do mapeamento, o `PORT` dentro do container, o healthcheck e o `PUBLIC_URL` padrão. Não use o `PORT` genérico para isso — numa stack compartilhada ele pode ser de outro add-on e o mapeamento colide com ele.
+
 No `docker-compose.yml`, a imagem publicada é `ghcr.io/${GHCR_OWNER:-viniciusss100}/audioswap:${IMAGE_TAG:-latest}`; `docker compose up -d --build` constrói e marca localmente com esse nome.
 
 ## Variáveis de Ambiente
 
 | Variável | Padrão | Descrição |
 | --- | --- | --- |
-| `PORT` | `7004` | Porta HTTP do servidor |
+| `AUDIOSWAP_PORT` | `7004` | Porta HTTP do servidor e do mapeamento no Compose. Use esta no `.env`: o `PORT` genérico de uma stack compartilhada pode pertencer a outro add-on (ex.: 7000) e não move o audioswap. |
+| `PORT` | `7004` | Porta HTTP ao rodar direto com node (sem Compose); `AUDIOSWAP_PORT` tem prioridade. |
 | `HOST` | `0.0.0.0` | Endereço de bind |
 | `PUBLIC_URL` | `http://localhost:7004` | URL pública usada no manifesto e no `/configure` |
 | `STREAM_BASE_URL` | _(vazio)_ | URL direta usada nas URLs de mídia (`/remux`, `/hls`). Se vazio, usa `PUBLIC_URL`. Use o domínio do NPM para evitar o buffering do Cloudflare Tunnel. |

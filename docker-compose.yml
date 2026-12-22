@@ -7,16 +7,18 @@ services:
     container_name: audioswap
     restart: unless-stopped
     ports:
-      - "${PORT:-7004}:7004"
+      # AUDIOSWAP_PORT (not the generic PORT, which other add-ons in a shared
+      # .env may set to e.g. 7000) drives both sides of the mapping.
+      - "${AUDIOSWAP_PORT:-7004}:${AUDIOSWAP_PORT:-7004}"
     extra_hosts:
       # Allows http://host.docker.internal:PORTA/... to reach add-ons running on the host.
       - "host.docker.internal:host-gateway"
     volumes:
       - ./data:/app/data
     environment:
-      - PORT=7004
+      - PORT=${AUDIOSWAP_PORT:-7004}
       - HOST=0.0.0.0
-      - PUBLIC_URL=${PUBLIC_URL:-http://localhost:7004}
+      - PUBLIC_URL=${PUBLIC_URL:-http://localhost:${AUDIOSWAP_PORT:-7004}}
       - STREAM_BASE_URL=${STREAM_BASE_URL:-}
       - TOKEN_SECRET=${TOKEN_SECRET:-}
       - ADMIN_TOKEN=${ADMIN_TOKEN:-}

@@ -23,3 +23,27 @@ describe('dubbed option limit', () => {
     assert.equal(loadConfig({ MAX_DUB_PAIRS: '5' }).maxDubPairs, 5);
   });
 });
+
+describe('port configuration', () => {
+  it('defaults to 7004, not the Stremio-common 7000', () => {
+    assert.equal(loadConfig({}).port, 7004);
+    assert.equal(loadConfig({}).publicUrl, 'http://localhost:7004');
+  });
+
+  it('respects the defined PORT', () => {
+    const config = loadConfig({ PORT: '7004' });
+    assert.equal(config.port, 7004);
+    assert.equal(config.publicUrl, 'http://localhost:7004');
+    assert.equal(loadConfig({ PORT: '7011' }).port, 7011);
+  });
+
+  it('AUDIOSWAP_PORT wins over a generic PORT owned by another add-on', () => {
+    assert.equal(loadConfig({ PORT: '7000', AUDIOSWAP_PORT: '7004' }).port, 7004);
+  });
+
+  it('falls back to 7004 for invalid or out-of-range ports', () => {
+    assert.equal(loadConfig({ PORT: 'abc' }).port, 7004);
+    assert.equal(loadConfig({ PORT: '70000' }).port, 7004);
+    assert.equal(loadConfig({ AUDIOSWAP_PORT: '0', PORT: '7000' }).port, 7004);
+  });
+});

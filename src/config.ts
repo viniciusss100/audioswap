@@ -98,7 +98,10 @@ function parseAudioMode(value: string | undefined): AudioMode {
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
-  const port = parsePositiveInt(env.PORT, 7004);
+  // AUDIOSWAP_PORT wins over the generic PORT so a shared .env/stack where
+  // another add-on owns PORT (e.g. 7000) cannot move this server.
+  const rawPort = parsePositiveInt(env.AUDIOSWAP_PORT ?? env.PORT, 7004);
+  const port = rawPort <= 65535 ? rawPort : 7004;
   const host = env.HOST || '0.0.0.0';
   const publicUrl = (env.PUBLIC_URL || `http://localhost:${port}`).replace(/\/+$/, '');
   const streamBaseUrl = (env.STREAM_BASE_URL || '').replace(/\/+$/, '') || undefined;
