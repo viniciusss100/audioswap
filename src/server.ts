@@ -27,6 +27,7 @@ import type { Logger } from './logger.js';
 import { clearProbeCache, checkUpstreamRangeSupport, probeMediaUrl } from './probe.js';
 import { RemuxSessionManager } from './rangeSession.js';
 import { clearAudioTrackCache } from './audioTrack.js';
+import { clearAutoSyncCache } from './avSync.js';
 import { SegmentCache } from './segmentCache.js';
 import { PairStore } from './store.js';
 import { buildManifest, buildStreamsForPairs, renderConfigureHtml } from './stremio.js';
@@ -379,6 +380,7 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
     const tracks = clearAudioTrackCache();
     const keyframes = clearKeyframeCache();
     const audio = await clearAudioCache(config, logger);
+    const syncOffsets = await clearAutoSyncCache(config);
     res.json({
       ok: true,
       segmentsCleared: segments,
@@ -387,6 +389,7 @@ export function createApp(config: AppConfig, logger: Logger): AppInstance {
       keyframesCleared: keyframes,
       audioFilesCleared: audio.files,
       audioBytesCleared: audio.bytes,
+      syncOffsetsCleared: syncOffsets,
     });
   });
 

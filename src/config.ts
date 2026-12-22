@@ -50,6 +50,10 @@ export interface AppConfig {
   audioCacheMaxBytes: number;
   audioCacheTtlMs: number;
   maxAudioExtractions: number;
+  /** Detect constant A/V offset between different cuts (AUTO_SYNC_OFFSET). */
+  autoSyncEnabled: boolean;
+  /** Overall budget for one auto-sync detection (AUTO_SYNC_TIMEOUT_MS). */
+  autoSyncTimeoutMs: number;
 }
 
 function parsePositiveInt(value: string | undefined, fallback: number): number {
@@ -142,5 +146,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     audioCacheMaxBytes: parsePositiveInt(env.AUDIO_CACHE_MAX_BYTES, 2 * 1024 ** 3),
     audioCacheTtlMs: parsePositiveInt(env.AUDIO_CACHE_TTL_MS, 6 * 60 * 60 * 1000),
     maxAudioExtractions: parsePositiveInt(env.MAX_AUDIO_EXTRACTIONS, 2),
+    autoSyncEnabled: env.AUTO_SYNC_OFFSET !== 'false',
+    autoSyncTimeoutMs: Math.min(
+      30_000,
+      Math.max(1_000, parsePositiveInt(env.AUTO_SYNC_TIMEOUT_MS, 12_000))
+    ),
   };
 }
