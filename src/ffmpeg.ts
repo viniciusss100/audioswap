@@ -30,6 +30,13 @@ export interface BuildFfmpegArgsOptions {
    * be applied there.
    */
   localAudioStartOffsetSeconds?: number;
+  /**
+   * Detected constant timeline offset between the two releases
+   * (`audioTime = videoTime + offset`, see avSync.ts). Applied by seeking
+   * the audio input to `seek + offset`; when that would be negative the
+   * audio starts at 0 and is delayed with -itsoffset instead.
+   */
+  autoSyncOffsetSeconds?: number;
 }
 
 const FFMPEG_FORMAT_WHITELIST =
@@ -118,7 +125,7 @@ export function buildFfprobeNetworkArgs(
  * directly to the target timestamp without downloading the entire file.
  */
 export function buildFfmpegArgs(options: BuildFfmpegArgsOptions): string[] {
-  const { pair, config, startSeconds, seekSeconds, durationSeconds, outputFormatOverride, hlsTimestampOffset, audioStreamIndex, localAudioPath, localAudioStartOffsetSeconds } = options;
+  const { pair, config, startSeconds, seekSeconds, durationSeconds, outputFormatOverride, hlsTimestampOffset, audioStreamIndex, localAudioPath, localAudioStartOffsetSeconds, autoSyncOffsetSeconds } = options;
   const format = outputFormatOverride || pair.format;
   const seekTarget = typeof seekSeconds === 'number' ? seekSeconds : startSeconds;
   const audioMap = localAudioPath
@@ -142,11 +149,15 @@ export function buildFfmpegArgs(options: BuildFfmpegArgsOptions): string[] {
         '-protocol_whitelist', 'file,pipe',
         '-format_whitelist', 'matroska,webm,mov,mp4,m4a,3gp,3g2,mj2'
       );
-      if (seekTarget && seekTarget > 0) {
-        args.push('-ss', seekTarget.toFixed(3));
+      const audioSeekTarget = (seekTarget || 0) + (autoSyncOffsetSeconds || 0);
+      const audioSeek = Math.max(0, audioSeekTarget);
+      if (audioSeek > 0) {
+        args.push('-ss', audioSeek.toFixed(3));
       }
       const localOffsetSeconds =
-        pair.audioOffsetMs / 1000 + (localAudioStartOffsetSeconds || 0);
+        pair.audioOffsetMs / 1000 +
+        (localAudioStartOffsetSeconds || 0) +
+        (audioSeek - audioSeekTarget);
       if (localOffsetSeconds !== 0) {
         args.push('-itsoffset', localOffsetSeconds.toFixed(3));
       }
@@ -154,11 +165,15 @@ export function buildFfmpegArgs(options: BuildFfmpegArgsOptions): string[] {
     } else {
       const audioInputArgs = buildInputNetworkArgs(pair.audioUrl, config, pair.audioHeaders);
       args.push(...audioInputArgs);
-      if (seekTarget && seekTarget > 0) {
-        args.push('-ss', seekTarget.toFixed(3));
+      const audioSeekTarget = (seekTarget || 0) + (autoSyncOffsetSeconds || 0);
+      const audioSeek = Math.max(0, audioSeekTarget);
+      if (audioSeek > 0) {
+        args.push('-ss', audioSeek.toFixed(3));
       }
-      if (pair.audioOffsetMs !== 0) {
-        args.push('-itsoffset', (pair.audioOffsetMs / 1000).toFixed(3));
+      const remoteOffsetSeconds =
+        pair.audioOffsetMs / 1000 + (audioSeek - audioSeekTarget);
+      if (remoteOffsetSeconds !== 0) {
+        args.push('-itsoffset', remoteOffsetSeconds.toFixed(3));
       }
       args.push('-i', normalizeHttpUrl(pair.audioUrl) || pair.audioUrl);
     }

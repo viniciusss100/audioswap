@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
 import { getLocalAudioPath } from './audioExtractor.js';
+import { resolveAutoSyncOffsetSeconds } from './avSync.js';
 import { selectAudioTrackInfo } from './audioTrack.js';
 import type { AppConfig } from './config.js';
 import { findVideoKeyframeAtOrBefore } from './keyframes.js';
@@ -63,6 +64,7 @@ class RemuxSession {
     audioStreamIndex: number | undefined,
     localAudioPath: string | undefined,
     localAudioStartOffsetSeconds: number | undefined,
+    autoSyncOffsetSeconds: number,
     private readonly onDestroy: (key: string) => void
   ) {
     this.key = key;
@@ -78,6 +80,7 @@ class RemuxSession {
       audioStreamIndex,
       localAudioPath,
       localAudioStartOffsetSeconds,
+      autoSyncOffsetSeconds,
     });
     this.managed = spawnManagedFfmpeg(args, config, this.logger);
 
@@ -438,7 +441,7 @@ export class RemuxSessionManager {
       // keyframe, so seek the audio there too instead of the nominal offset.
       // Run it alongside the audio probe/extraction to avoid extra latency.
       const originalAudio = pair.audioMode === 'original';
-      const [audioTrack, localAudioPath, keyframe] = await Promise.all([
+      const [audioTrack, localAudioPath, keyframe, autoSyncOffsetSeconds] = await Promise.all([
         originalAudio
           ? Promise.resolve(undefined)
           : selectAudioTrackInfo(pair.audioUrl, this.config, this.logger, pair.audioHeaders),
@@ -454,6 +457,9 @@ export class RemuxSessionManager {
               pair.videoHeaders
             )
           : Promise.resolve(startSeconds),
+        originalAudio
+          ? Promise.resolve(0)
+          : resolveAutoSyncOffsetSeconds(pair, this.config, this.logger),
       ]);
       if (this.shuttingDown) {
         throw new Error('Remux session manager is shutting down');
@@ -473,6 +479,7 @@ export class RemuxSessionManager {
         audioTrack?.index,
         localAudioPath,
         audioTrack?.relativeStartSeconds,
+        autoSyncOffsetSeconds,
         (key) => {
           if (this.sessions.get(key) === session) {
             this.sessions.delete(key);
